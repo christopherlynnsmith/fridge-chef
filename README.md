@@ -34,6 +34,8 @@ codingjam-fridge-chef/
 ├── README.md              # This file
 ├── Dockerfile             # Google Cloud Run container image
 ├── .dockerignore          # Excludes local .env, .venv, tests, and docs
+├── scripts/
+│   └── infra-setup.sh     # Idempotent gcloud setup & Cloud Run deploy script
 ├── backend/
 │   ├── main.py            # FastAPI server, API routes, removal URL, static mount
 │   ├── models.py          # Pydantic recipe schema & API models
@@ -121,14 +123,18 @@ uv run pytest -v
 
 ## Deploy to Google Cloud Run (with Firestore & Cloud Storage)
 
-Ensure Firestore (Native mode) and a GCS bucket exist in your GCP project and your Cloud Run service account has `roles/aiplatform.user`, `roles/datastore.user`, and `roles/storage.objectAdmin`, then deploy from the project root:
+Run the idempotent setup and deploy script from the project root:
 
 ```bash
-gcloud run deploy fridge-chef \
-  --source . \
-  --region us-central1 \
-  --allow-unauthenticated \
-  --memory 512Mi \
-  --timeout 60 \
-  --set-env-vars "GOOGLE_CLOUD_PROJECT=$(gcloud config get-value project),GOOGLE_CLOUD_LOCATION=global,STORAGE_BACKEND=gcp,GCS_BUCKET_NAME=fridge-chef-images-$(gcloud config get-value project),FIRESTORE_COLLECTION=recipes,RECIPE_MODEL=gemini-4-hydrogen,IMAGE_MODEL=gemini-3.1-flash-lite-image,ENABLE_DISH_IMAGE=true"
+./scripts/infra-setup.sh
 ```
+
+This enables the required GCP APIs, creates the `fridge-chef` Firestore Native-mode database and `gs://fridge-chef-images-<project>` Cloud Storage bucket in `us-central1`, grants the Cloud Run service account the needed IAM roles (`roles/aiplatform.user`, `roles/datastore.user`, `roles/storage.objectAdmin`), and deploys the container to Cloud Run.
+
+### Firestore Collection & Cloud Storage Details
+
+- **Firestore Database:** `fridge-chef` (Native mode, configurable via `FIRESTORE_DATABASE`)
+- **Firestore Collection:** `recipes` (configurable via `FIRESTORE_COLLECTION`), keyed by UUID `id`
+- **Document fields:** `id`, `title`, `description`, `category` (`breakfast` | `lunch` | `dinner` | `snacks` | `desserts`), `tags`, `ingredients` (`fridge` + `pantry`), `instructions`, `cookingTime`, `servings`, `auditNote`, `imageName`, `imagePrompt`, `deleteToken`, `createdAt`
+- **When and how the `recipes` collection is created:** Cloud Firestore is schemaless—there is no separate create-collection step in `gcloud` or `scripts/infra-setup.sh`. The `recipes` collection is created **automatically on the first recipe generation**, when `POST /api/recipe` calls `FirestoreRecipeRepository.save()` (`backend/storage.py`) and writes the first document via `collection.document(id).set(doc)`. Likewise, Firestore automatically hides an empty collection in the Cloud Console if all recipe documents are deleted, and recreates it on the next generated recipe.
+- **Cloud Storage Bucket:** `gs://fridge-chef-images-<project>` (uniform bucket-level access). Generated dish photos are uploaded as `recipes/<recipe_id>.jpg` (`imageName` stored on the Firestore document) and streamed through `GET /api/images/recipes/<recipe_id>.jpg`. Deleting a recipe via its tokenized `/remove/{id}?token=...` URL deletes both the Firestore document and its GCS image.
