@@ -6,7 +6,7 @@ dist/
 build/
 .venv/
 venv/
-reference/
+/reference/
 
 # Environment
 .env
