@@ -1,0 +1,25 @@
+# Git & local metadata
+.git
+.gitignore
+.DS_Store
+Thumbs.db
+
+# Secrets & local virtualenvs (NEVER bake into image)
+.env
+.env.*
+backend/.env
+backend/.env.*
+.venv/
+backend/.venv/
+
+# Tests, caches, and reference examples
+backend/tests/
+backend/.pytest_cache/
+**/__pycache__/
+**/*.py[cod]
+reference/
+uv.lock
+backend/uv.lock
+
+# Docs
+*.md
