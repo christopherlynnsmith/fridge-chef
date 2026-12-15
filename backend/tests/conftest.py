@@ -1,18 +1,26 @@
-"""Shared pytest path setup and fake Gemini client stubs."""
+"""Shared pytest path setup, sample payloads, and fake Gemini client stubs."""
 
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-# Ensure backend modules (main, models, prompts, recipe_service) are importable
+import pytest
+
+# Ensure backend modules are importable
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+import main  # noqa: E402
+from storage import InMemoryImageStorage, InMemoryRecipeRepository  # noqa: E402
+
 
 SAMPLE_RECIPE_DICT = {
     "title": "Crisp Spinach & Egg Skillet over Leftover Rice",
-    "prepTime": "15 min",
+    "description": "A fast one-pan skillet turning wilting spinach, eggs, and leftover brown rice into a savory dinner.",
+    "category": "dinner",
+    "tags": ["high-protein", "one-pan", "spinach", "eggs", "zero-waste"],
+    "cookingTime": "15 min",
     "servings": 2,
     "auditNote": (
         "Zero groceries wasted—eggs supply ~14g protein while rescuing your wilting "
@@ -28,7 +36,7 @@ SAMPLE_RECIPE_DICT = {
         "1/2 tsp salt",
         "1/4 tsp black pepper",
     ],
-    "steps": [
+    "instructions": [
         "Heat oil in a skillet over medium-high heat and crisp the leftover rice for 3 minutes.",
         "Fold in the spinach until just wilted.",
         "Push rice aside, scramble the eggs in the pan, season with salt and pepper, and toss together.",
@@ -71,3 +79,13 @@ class FakeGeminiClient:
             image_bytes=image_bytes,
             mime_type=mime_type,
         )
+
+
+@pytest.fixture()
+def fresh_storage(monkeypatch):
+    """Provide isolated in-memory Firestore + GCS fakes for each API test."""
+    repo = InMemoryRecipeRepository()
+    images = InMemoryImageStorage()
+    monkeypatch.setattr(main, "recipe_repo", repo)
+    monkeypatch.setattr(main, "image_storage", images)
+    return repo, images

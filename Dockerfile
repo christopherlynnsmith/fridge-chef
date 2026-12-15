@@ -18,7 +18,7 @@ WORKDIR /app/backend
 RUN uv sync --no-dev
 
 # Copy application code and static frontend
-COPY backend/main.py backend/models.py backend/prompts.py backend/recipe_service.py /app/backend/
+COPY backend/main.py backend/models.py backend/prompts.py backend/recipe_service.py backend/storage.py /app/backend/
 COPY frontend /app/frontend
 
 # Run as non-root user

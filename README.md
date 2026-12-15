@@ -1,18 +1,25 @@
 # Fridge Chef
 
-**Eat what you paid for. One balanced meal, zero store runs.**
+**Eat what you paid for. One balanced meal, zero store runs—automatically saved to your kitchen library.**
 
-Fridge Chef is a single-screen web app that turns whatever random ingredients are sitting in your fridge—typed into a box, uploaded as a photo of your open fridge, or both—into one practical, nutritionally balanced recipe and an AI-generated photo of the finished dish. Its culinary voice is a strict, no-nonsense budget planner focused on nutrition and zero food waste: you get a clear recipe, a **Budget & Nutrition Audit** explaining how your leftovers were stretched, and ingredients split into what came from your fridge versus basic pantry staples.
+Fridge Chef is a web app that turns whatever random ingredients are sitting in your fridge—typed into a box, uploaded as a photo of your open fridge, or both—into one practical, nutritionally balanced recipe and an AI-generated photo of the finished dish. Its culinary voice is a strict, no-nonsense budget planner focused on nutrition and zero food waste: every recipe includes a **Budget & Nutrition Audit**, splits ingredients into what came from your fridge versus basic pantry staples, and automatically categorizes (`breakfast`, `lunch`, `dinner`, `snacks`, `desserts`), tags, and saves itself so you can search and browse your growing budget cookbook across four views:
+
+- **Home** — Search saved recipes, generate a new meal from your fridge, and view recently generated recipes.
+- **Recipes** — Browse and filter every saved recipe in your library.
+- **Categories** — Filter saved meals across the 5 meal categories with live counts.
+- **Word Cloud** — Explore an interactive frequency cloud of all AI-generated tag words and click any tag to view matching recipes.
+
+There is no login required; every generated recipe includes a private tokenized **removal URL** (`/remove/{id}?token=...`) that permanently deletes both the recipe record from Firestore and its dish photo from Google Cloud Storage.
 
 ---
 
 ## Source of Truth (Design Docs)
 
-The three design docs in the project root are the source of truth for the entire system—anyone joining the project can read them to understand why the app works the way it does:
+The three design docs in the project root are the source of truth for the entire system—anyone joining the project can read them to understand why the app is built the way it is:
 
-- **[product.md](product.md)** — Product spec: target user and moment, I/O contract, magical moment, v1 scope and deliberate cuts, signature voice, and success metrics.
-- **[ui.md](ui.md)** — UX design doc: single-screen layout, defining interaction, empty/loading/error/edge states, kitchen-ledger visual notes, and accessibility.
-- **[engineering.md](engineering.md)** — Engineering design doc: architecture, data contracts, API surface, key trade-offs, risks, cost estimates, and the `pytest` testing strategy.
+- **[product.md](product.md)** — Product spec: target user and moment, I/O contract, magical moment, v2 scope and deliberate cuts, signature voice, and success metrics.
+- **[ui.md](ui.md)** — UX design doc: 4-tab layout (`Home`, `Recipes`, `Categories`, `Word Cloud`), defining interaction, Recipe Detail Overlay, removal confirmation flow, visual notes, and accessibility.
+- **[engineering.md](engineering.md)** — Engineering design doc: Firestore recipe schema, Cloud Storage image design, API surface, key trade-offs, risks, cost estimates, and the offline `pytest` testing strategy.
 
 ---
 
@@ -20,24 +27,27 @@ The three design docs in the project root are the source of truth for the entire
 
 ```text
 codingjam-fridge-chef/
-├── BRIEF.md               # Original week-4 project brief
+├── BRIEF.md               # Project brief
 ├── product.md             # Product Design Doc (source of truth)
 ├── ui.md                  # UX Design Doc (source of truth)
 ├── engineering.md         # Engineering Design Doc (source of truth)
 ├── README.md              # This file
+├── Dockerfile             # Google Cloud Run container image
+├── .dockerignore          # Excludes local .env, .venv, tests, and docs
 ├── backend/
-│   ├── main.py            # FastAPI server, routes, and static frontend mount
-│   ├── models.py          # Pydantic request/response schemas
-│   ├── prompts.py         # Strict budget-nutritionist system prompt
-│   ├── recipe_service.py  # Validation, multimodal prompt building, Gemini calls
+│   ├── main.py            # FastAPI server, API routes, removal URL, static mount
+│   ├── models.py          # Pydantic recipe schema & API models
+│   ├── prompts.py         # Strict budget-nutritionist prompt + categorization/tags
+│   ├── recipe_service.py  # Input validation, tag normalization, Gemini helpers
+│   ├── storage.py         # Firestore + GCS adapters (with in-memory fallback)
 │   ├── pyproject.toml     # Python dependencies (managed by uv)
 │   ├── requirements.txt   # Pip-compatible dependency list
 │   ├── .env.example       # Environment variable template
-│   └── tests/             # Offline pytest unit & integration tests (mocked Gemini)
+│   └── tests/             # Offline pytest unit & integration tests (mocked)
 └── frontend/
-    ├── index.html         # Single-screen "Fridge to Plate" UI
+    ├── index.html         # 4-tab SPA (Home, Recipes, Categories, Word Cloud)
     ├── style.css          # Warm pantry kitchen-ledger styling
-    └── app.js             # Client-side image compression & progressive reveal
+    └── app.js             # Hash routing, image compression, progressive reveal
 ```
 
 ---
@@ -51,15 +61,15 @@ codingjam-fridge-chef/
   - macOS (Homebrew): `brew install uv`
   - macOS / Linux (installer): `curl -LsSf https://astral.sh/uv/install.sh | sh`
   - Windows (PowerShell): `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
-- A **Google Gemini API key** (from [Google AI Studio](https://aistudio.google.com/apikey)) or a Google Cloud project configured for Vertex AI.
-  - *Note:* Recipe generation works on the Gemini Free Tier, while AI dish photo generation requires a billing-enabled API key or Vertex AI. If image quota is unavailable, the recipe still renders cleanly with a fallback notice.
+- A **Google Gemini API key** (from [Google AI Studio](https://aistudio.google.com/apikey)) or a Google Cloud project configured for Vertex AI, Firestore, and Cloud Storage.
+  - *Note:* Recipe generation works on the Gemini Free Tier, while AI dish photo generation requires a billing-enabled API key or Vertex AI. If image quota is unavailable, the recipe still saves and renders cleanly with a fallback notice.
 
 ### Setup Steps
 
 1. Clone the repository and enter the backend directory:
    ```bash
-   git clone <repo-url>
-   cd codingjam-fridge-chef/backend
+   git clone https://github.com/christopherlynnsmith/fridge-chef.git
+   cd fridge-chef/backend
    ```
 
 2. Install all runtime and test dependencies with `uv`:
@@ -78,6 +88,8 @@ codingjam-fridge-chef/
    RECIPE_MODEL=gemini-4-hydrogen
    IMAGE_MODEL=gemini-3.1-flash-lite-image
    ENABLE_DISH_IMAGE=true
+   # Optional: set GCS_BUCKET_NAME + GOOGLE_CLOUD_PROJECT to use Firestore & GCS locally
+   # Otherwise defaults to in-memory storage for quick local dev.
    ```
    *(Never commit `.env`—it is ignored by `.gitignore`.)*
 
@@ -85,9 +97,9 @@ codingjam-fridge-chef/
 
 ## Running the Dev Server
 
-FastAPI serves both the API (`/api/*`) and the vanilla HTML/CSS/JS frontend (`/`) from a single URL—no separate frontend server or Node.js build step is required.
+FastAPI serves both the API (`/api/*`, `/remove/*`) and the vanilla HTML/CSS/JS frontend (`/`) from a single URL—no separate frontend server or Node.js build step is required.
 
-From `codingjam-fridge-chef/backend`:
+From `backend/`:
 
 ```bash
 uv run uvicorn main:app --reload
@@ -99,7 +111,7 @@ Then open **http://localhost:8000** in your browser.
 
 ## Running Tests
 
-The test suite mocks all Gemini API calls so it runs offline, deterministically, and at zero cost. From `codingjam-fridge-chef/backend`:
+The test suite mocks Gemini, Firestore, and Cloud Storage so all 38 tests run offline, deterministically, and at zero cost. From `backend/`:
 
 ```bash
 uv run pytest -v
@@ -107,52 +119,16 @@ uv run pytest -v
 
 ---
 
-## Deploy to Google Cloud Run
+## Deploy to Google Cloud Run (with Firestore & Cloud Storage)
 
-The project root includes a [Dockerfile](Dockerfile) and [.dockerignore](.dockerignore) configured for Google Cloud Run (listens on `0.0.0.0:$PORT`, runs as a non-root user, and never bundles local `.env` secrets).
-
-### Option A: Deploy with Vertex AI (recommended on GCP)
-
-Cloud Run's service account authenticates to Vertex AI automatically (grant it the `roles/aiplatform.user` IAM role):
+Ensure Firestore (Native mode) and a GCS bucket exist in your GCP project and your Cloud Run service account has `roles/aiplatform.user`, `roles/datastore.user`, and `roles/storage.objectAdmin`, then deploy from the project root:
 
 ```bash
-cd codingjam-fridge-chef
-
 gcloud run deploy fridge-chef \
   --source . \
   --region us-central1 \
   --allow-unauthenticated \
   --memory 512Mi \
   --timeout 60 \
-  --set-env-vars "GOOGLE_CLOUD_PROJECT=$(gcloud config get-value project),GOOGLE_CLOUD_LOCATION=us-central1,RECIPE_MODEL=gemini-4-hydrogen,IMAGE_MODEL=gemini-3.1-flash-lite-image,ENABLE_DISH_IMAGE=true"
+  --set-env-vars "GOOGLE_CLOUD_PROJECT=$(gcloud config get-value project),GOOGLE_CLOUD_LOCATION=global,STORAGE_BACKEND=gcp,GCS_BUCKET_NAME=fridge-chef-images-$(gcloud config get-value project),FIRESTORE_COLLECTION=recipes,RECIPE_MODEL=gemini-4-hydrogen,IMAGE_MODEL=gemini-3.1-flash-lite-image,ENABLE_DISH_IMAGE=true"
 ```
-
-### Option B: Deploy with a Gemini API Key (via Secret Manager)
-
-1. Store your key in Secret Manager:
-   ```bash
-   printf '%s' "YOUR_GEMINI_API_KEY" | gcloud secrets create gemini-api-key --data-file=-
-   ```
-2. Deploy and mount the secret as `GEMINI_API_KEY`:
-   ```bash
-   cd codingjam-fridge-chef
-
-   gcloud run deploy fridge-chef \
-     --source . \
-     --region us-central1 \
-     --allow-unauthenticated \
-     --memory 512Mi \
-     --timeout 60 \
-     --set-secrets "GEMINI_API_KEY=gemini-api-key:latest" \
-     --set-env-vars "RECIPE_MODEL=gemini-4-hydrogen,IMAGE_MODEL=gemini-3.1-flash-lite-image,ENABLE_DISH_IMAGE=true"
-   ```
-
-### Test the Container Locally (optional)
-
-```bash
-cd codingjam-fridge-chef
-docker build -t fridge-chef .
-docker run --rm -p 8080:8080 --env-file backend/.env fridge-chef
-```
-
-Then open **http://localhost:8080** (and verify `http://localhost:8080/api/health` returns `{"status":"ok"}`).

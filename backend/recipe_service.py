@@ -1,7 +1,8 @@
-"""Pure validation, prompt-building, parsing, and Gemini service helpers."""
+"""Pure validation, tag normalization, prompt-building, parsing, and Gemini helpers."""
 
 import base64
 import json
+import re
 from typing import Optional
 
 from google.genai import types
@@ -9,7 +10,7 @@ from pydantic import ValidationError
 
 from models import (
     DishImageResponse,
-    RecipeResponse,
+    GeneratedRecipePayload,
     UnreadableFridgeError,
     ValidatedInput,
 )
@@ -19,6 +20,7 @@ ALLOWED_IMAGE_MIME_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_TEXT_CHARS = 1500
 MIN_TEXT_CHARS = 2
+MAX_TAGS = 6
 
 
 def validate_fridge_input(
@@ -60,6 +62,25 @@ def validate_fridge_input(
     )
 
 
+def normalize_tags(raw_tags: list[str], max_tags: int = MAX_TAGS) -> list[str]:
+    """Normalize tag words: lowercase, hyphenated, alphanumeric, deduplicated, capped."""
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for raw in raw_tags:
+        if not isinstance(raw, str):
+            continue
+        cleaned = raw.strip().lower()
+        cleaned = re.sub(r"[\s_]+", "-", cleaned)
+        cleaned = re.sub(r"[^a-z0-9-]", "", cleaned)
+        cleaned = re.sub(r"-{2,}", "-", cleaned).strip("-")
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            normalized.append(cleaned)
+            if len(normalized) >= max_tags:
+                break
+    return normalized
+
+
 def _strip_code_fences(raw_text: str) -> str:
     """Remove optional surrounding markdown code fences from model output."""
     text = raw_text.strip()
@@ -72,8 +93,8 @@ def _strip_code_fences(raw_text: str) -> str:
     return text
 
 
-def parse_recipe_response(raw_text: str) -> RecipeResponse:
-    """Parse and validate Gemini's JSON response into a RecipeResponse."""
+def parse_recipe_response(raw_text: str) -> GeneratedRecipePayload:
+    """Parse and validate Gemini's JSON response into a GeneratedRecipePayload."""
     if not raw_text or not raw_text.strip():
         raise ValueError("Empty response from recipe model.")
 
@@ -95,8 +116,19 @@ def parse_recipe_response(raw_text: str) -> RecipeResponse:
             )
         raise UnreadableFridgeError(reason.strip())
 
-    # Strip blank items from string lists before schema validation
-    for list_field in ("fridgeIngredients", "pantryIngredients", "steps"):
+    # Accept legacy aliases if the model emits them
+    if "instructions" not in data and "steps" in data:
+        data["instructions"] = data["steps"]
+    if "cookingTime" not in data and "prepTime" in data:
+        data["cookingTime"] = data["prepTime"]
+
+    if isinstance(data.get("category"), str):
+        data["category"] = data["category"].strip().lower()
+
+    if isinstance(data.get("tags"), list):
+        data["tags"] = normalize_tags(data["tags"])
+
+    for list_field in ("fridgeIngredients", "pantryIngredients", "instructions"):
         if isinstance(data.get(list_field), list):
             data[list_field] = [
                 item.strip()
@@ -105,7 +137,7 @@ def parse_recipe_response(raw_text: str) -> RecipeResponse:
             ]
 
     try:
-        return RecipeResponse.model_validate(data)
+        return GeneratedRecipePayload.model_validate(data)
     except ValidationError as exc:
         raise ValueError(f"Recipe response failed validation: {exc}") from exc
 
@@ -125,7 +157,7 @@ def build_recipe_contents(validated: ValidatedInput) -> list[types.Content]:
         user_instruction = (
             "Inspect this fridge photo carefully and build ONE balanced, zero-waste "
             "budget recipe using ONLY clearly visible food items (plus basic pantry staples). "
-            "If you cannot clearly identify usable food, return {\"unreadable\": true, \"reason\": \"...\"}.\n\n"
+            'If you cannot clearly identify usable food, return {"unreadable": true, "reason": "..."}.\n\n'
             "Return valid JSON only."
         )
     else:
@@ -153,6 +185,9 @@ def format_dish_image_response(
     image_bytes: bytes,
     mime_type: str,
     title: str,
+    *,
+    image_name: Optional[str] = None,
+    image_url: Optional[str] = None,
 ) -> DishImageResponse:
     """Encode raw image bytes into a data URL and descriptive alt text."""
     if not image_bytes:
@@ -163,6 +198,8 @@ def format_dish_image_response(
     encoded = base64.b64encode(image_bytes).decode("ascii")
     clean_title = title.strip() or "Home-cooked dish"
     return DishImageResponse(
+        imageName=image_name,
+        imageUrl=image_url,
         imageDataUrl=f"data:{normalized_mime};base64,{encoded}",
         altText=f"AI-plated preview of {clean_title}",
     )
@@ -172,7 +209,7 @@ def generate_recipe(
     client,
     validated: ValidatedInput,
     model: str,
-) -> RecipeResponse:
+) -> GeneratedRecipePayload:
     """Call Gemini multimodal model and parse the structured recipe response."""
     contents = build_recipe_contents(validated)
     response = client.models.generate_content(
@@ -205,13 +242,12 @@ def _extract_image_from_response(response) -> tuple[bytes, str]:
     raise ValueError("Image model response did not contain image data.")
 
 
-def generate_dish_image(
+def generate_dish_image_bytes(
     client,
     image_prompt: str,
-    title: str,
     model: str,
-) -> DishImageResponse:
-    """Call Gemini image model to render the finished dish photo."""
+) -> tuple[bytes, str]:
+    """Call Gemini image model and return raw (image_bytes, mime_type)."""
     full_prompt = f"{IMAGE_STYLE_PREFIX}{image_prompt.strip()}"
     response = client.models.generate_content(
         model=model,
@@ -220,5 +256,15 @@ def generate_dish_image(
             response_modalities=["IMAGE"],
         ),
     )
-    image_bytes, mime_type = _extract_image_from_response(response)
+    return _extract_image_from_response(response)
+
+
+def generate_dish_image(
+    client,
+    image_prompt: str,
+    title: str,
+    model: str,
+) -> DishImageResponse:
+    """Call Gemini image model to render the finished dish photo."""
+    image_bytes, mime_type = generate_dish_image_bytes(client, image_prompt, model)
     return format_dish_image_response(image_bytes, mime_type, title)

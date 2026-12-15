@@ -1,4 +1,4 @@
-"""Unit tests for pure validation, prompt-building, and parsing functions."""
+"""Unit tests for pure validation, tag normalization, prompt-building, and parsing."""
 
 import base64
 import json
@@ -11,6 +11,7 @@ from recipe_service import (
     MAX_TEXT_CHARS,
     build_recipe_contents,
     format_dish_image_response,
+    normalize_tags,
     parse_recipe_response,
     validate_fridge_input,
 )
@@ -70,28 +71,63 @@ def test_validate_rejects_oversized_photo():
 
 
 def test_validate_truncates_long_text_safely():
-    long_text = "spinach " * 400  # > 1500 chars
+    long_text = "spinach " * 400
     result = validate_fridge_input(text=long_text)
     assert result.text is not None
     assert len(result.text) == MAX_TEXT_CHARS
 
 
+# --- normalize_tags ---
+
+
+def test_normalize_tags_cleans_deduplicates_and_caps():
+    raw = [
+        "  High Protein! ",
+        "one_pan",
+        "HIGH PROTEIN",
+        "Zero Waste",
+        "spinach",
+        "eggs",
+        "quick-meal",
+        "extra-tag-beyond-cap",
+    ]
+    assert normalize_tags(raw) == [
+        "high-protein",
+        "one-pan",
+        "zero-waste",
+        "spinach",
+        "eggs",
+        "quick-meal",
+    ]
+
+
 # --- parse_recipe_response ---
 
 
-def test_parse_valid_json_into_recipe_response():
+def test_parse_valid_json_into_generated_recipe():
     raw = json.dumps(SAMPLE_RECIPE_DICT)
     recipe = parse_recipe_response(raw)
     assert recipe.title == SAMPLE_RECIPE_DICT["title"]
+    assert recipe.category == "dinner"
+    assert recipe.cookingTime == "15 min"
     assert recipe.servings == 2
+    assert len(recipe.tags) == 5
     assert len(recipe.fridgeIngredients) == 3
-    assert len(recipe.steps) == 3
+    assert len(recipe.instructions) == 3
 
 
-def test_parse_strips_markdown_code_fences():
-    raw = f"```json\n{json.dumps(SAMPLE_RECIPE_DICT)}\n```"
+def test_parse_strips_markdown_code_fences_and_normalizes_category():
+    payload = dict(SAMPLE_RECIPE_DICT, category="  Dinner ")
+    raw = f"```json\n{json.dumps(payload)}\n```"
     recipe = parse_recipe_response(raw)
+    assert recipe.category == "dinner"
     assert recipe.title == SAMPLE_RECIPE_DICT["title"]
+
+
+def test_parse_rejects_invalid_category():
+    payload = dict(SAMPLE_RECIPE_DICT, category="brunch-buffet")
+    with pytest.raises(ValueError):
+        parse_recipe_response(json.dumps(payload))
 
 
 def test_parse_raises_unreadable_fridge_error():
@@ -102,17 +138,21 @@ def test_parse_raises_unreadable_fridge_error():
 
 @pytest.mark.parametrize(
     "missing_field",
-    ["title", "fridgeIngredients", "steps", "auditNote", "imagePrompt"],
+    [
+        "title",
+        "description",
+        "category",
+        "tags",
+        "fridgeIngredients",
+        "instructions",
+        "cookingTime",
+        "auditNote",
+        "imagePrompt",
+    ],
 )
 def test_parse_raises_value_error_when_required_field_missing(missing_field):
     payload = dict(SAMPLE_RECIPE_DICT)
     del payload[missing_field]
-    with pytest.raises(ValueError):
-        parse_recipe_response(json.dumps(payload))
-
-
-def test_parse_raises_value_error_when_required_list_empty():
-    payload = dict(SAMPLE_RECIPE_DICT, fridgeIngredients=[])
     with pytest.raises(ValueError):
         parse_recipe_response(json.dumps(payload))
 
@@ -166,7 +206,11 @@ def test_format_dish_image_response_encodes_data_url_and_alt_text():
         image_bytes=raw_bytes,
         mime_type="image/png",
         title="Tofu & Spinach Skillet",
+        image_name="recipes/abc.png",
+        image_url="/api/images/recipes/abc.png",
     )
     expected_b64 = base64.b64encode(raw_bytes).decode("ascii")
     assert result.imageDataUrl == f"data:image/png;base64,{expected_b64}"
+    assert result.imageName == "recipes/abc.png"
+    assert result.imageUrl == "/api/images/recipes/abc.png"
     assert "Tofu & Spinach Skillet" in result.altText

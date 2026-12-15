@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Fridge Chef — Eat what you paid for. One balanced meal, zero store runs.">
+  <meta name="description" content="Fridge Chef — Eat what you paid for. One balanced meal, zero store runs, automatically saved to your kitchen library.">
   <title>Fridge Chef — Eat What You Paid For</title>
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -13,156 +13,285 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- Persistent Top Navigation Bar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="#home" class="topbar-brand" data-nav="home">
+        <span class="brand-name">Fridge Chef</span>
+        <span class="brand-stamp" aria-hidden="true">LEDGER</span>
+      </a>
+
+      <nav class="topnav" aria-label="Primary">
+        <a href="#home" class="nav-link active" data-nav="home" aria-current="page">Home</a>
+        <a href="#recipes" class="nav-link" data-nav="recipes">Recipes</a>
+        <a href="#categories" class="nav-link" data-nav="categories">Categories</a>
+        <a href="#word-cloud" class="nav-link" data-nav="word-cloud">Word Cloud</a>
+      </nav>
+    </div>
+  </header>
+
   <main class="page" id="app-page">
-    <!-- Minimal Header -->
-    <header class="header">
-      <div class="brand-row">
-        <span class="brand-stamp" aria-hidden="true">KITCHEN LEDGER</span>
+    <!-- ==================== VIEW 1: HOME ==================== -->
+    <section id="view-home" class="view-section" aria-label="Home">
+      <div class="hero-header">
+        <h1 class="app-title">Eat what you paid for.</h1>
+        <p class="app-subtitle">One balanced meal, zero store runs—automatically categorized, tagged, and saved.</p>
       </div>
-      <h1 class="app-title">Fridge Chef</h1>
-      <p class="app-subtitle">Eat what you paid for. One balanced meal, zero store runs.</p>
-    </header>
 
-    <!-- Fridge Input Card -->
-    <section class="composer-section" aria-label="Fridge ingredients input">
-      <form id="fridge-form" class="composer-card" novalidate>
-        <label for="ingredients-input" class="composer-label">What's in your fridge?</label>
+      <!-- Home Search Bar -->
+      <div class="search-bar-wrap">
+        <label for="home-search-input" class="sr-only">Search saved recipes</label>
+        <input
+          type="search"
+          id="home-search-input"
+          class="search-input"
+          placeholder="Search saved recipes by title, ingredient, or tag…"
+          autocomplete="off"
+        >
+        <button type="button" id="btn-clear-search" class="btn-clear-search hidden" aria-label="Clear search">&times;</button>
+      </div>
 
-        <textarea
-          id="ingredients-input"
-          class="composer-textarea"
-          name="ingredients_text"
-          rows="3"
-          maxlength="1500"
-          placeholder="Half a bag of spinach, 2 eggs, leftover rice, plain yogurt…"
-          aria-describedby="composer-helper file-error"
-        ></textarea>
-
-        <!-- Inline Photo Preview -->
-        <div id="photo-preview-row" class="photo-preview-row hidden">
-          <div class="photo-thumb-wrap">
-            <img id="photo-thumb" class="photo-thumb" alt="Selected fridge photo preview">
-            <button
-              type="button"
-              id="btn-remove-photo"
-              class="btn-remove-photo"
-              aria-label="Remove fridge photo"
-              title="Remove photo"
-            >&times;</button>
-          </div>
-          <span id="photo-filename" class="photo-filename"></span>
+      <!-- Home Search Results (shown when searching) -->
+      <section id="home-search-results" class="library-section hidden" aria-live="polite">
+        <div class="section-head">
+          <h2 id="home-search-heading" class="section-eyebrow">SEARCH RESULTS</h2>
+          <button type="button" id="btn-reset-search" class="link-btn">Clear search</button>
         </div>
+        <div id="home-search-grid" class="recipe-grid"></div>
+        <p id="home-search-empty" class="empty-note hidden">No saved recipes match that search.</p>
+      </section>
 
-        <!-- Composer Footer Controls -->
-        <div class="composer-footer">
-          <div class="photo-control">
-            <input
-              type="file"
-              id="photo-input"
-              name="fridge_photo"
-              accept="image/jpeg,image/png,image/webp"
-              class="sr-only"
-            >
-            <button type="button" id="btn-add-photo" class="btn-attach">
-              <svg class="icon-camera" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
-                <circle cx="12" cy="13" r="4"></circle>
-              </svg>
-              <span>Add fridge photo</span>
+      <!-- Fridge Input Composer -->
+      <section class="composer-section" aria-label="Generate a recipe">
+        <form id="fridge-form" class="composer-card" novalidate>
+          <label for="ingredients-input" class="composer-label">What's in your fridge?</label>
+
+          <textarea
+            id="ingredients-input"
+            class="composer-textarea"
+            name="ingredients_text"
+            rows="3"
+            maxlength="1500"
+            placeholder="Half a bag of spinach, 2 eggs, leftover rice, plain yogurt…"
+            aria-describedby="composer-helper file-error"
+          ></textarea>
+
+          <!-- Inline Photo Preview -->
+          <div id="photo-preview-row" class="photo-preview-row hidden">
+            <div class="photo-thumb-wrap">
+              <img id="photo-thumb" class="photo-thumb" alt="Selected fridge photo preview">
+              <button
+                type="button"
+                id="btn-remove-photo"
+                class="btn-remove-photo"
+                aria-label="Remove fridge photo"
+                title="Remove photo"
+              >&times;</button>
+            </div>
+            <span id="photo-filename" class="photo-filename"></span>
+          </div>
+
+          <div class="composer-footer">
+            <div class="photo-control">
+              <input
+                type="file"
+                id="photo-input"
+                name="fridge_photo"
+                accept="image/jpeg,image/png,image/webp"
+                class="sr-only"
+              >
+              <button type="button" id="btn-add-photo" class="btn-attach">
+                <svg class="icon-camera" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+                  <circle cx="12" cy="13" r="4"></circle>
+                </svg>
+                <span>Add fridge photo</span>
+              </button>
+            </div>
+
+            <button type="submit" id="btn-submit" class="btn-primary" disabled>
+              <span class="btn-spinner hidden" id="btn-spinner" aria-hidden="true"></span>
+              <span id="btn-submit-label">Build My Meal</span>
             </button>
           </div>
 
-          <button type="submit" id="btn-submit" class="btn-primary" disabled>
-            <span class="btn-spinner hidden" id="btn-spinner" aria-hidden="true"></span>
-            <span id="btn-submit-label">Build My Meal</span>
-          </button>
+          <p id="file-error" class="inline-error hidden" role="alert" aria-live="polite"></p>
+        </form>
+
+        <p id="composer-helper" class="composer-helper">
+          Type what you have, snap your open fridge, or do both. Pantry basics like salt and oil are assumed; category and tags are assigned automatically.
+        </p>
+      </section>
+
+      <!-- Loading Skeleton Card -->
+      <section id="loading-section" class="result-card loading-card hidden" aria-live="polite" aria-busy="true">
+        <div class="loading-status">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="loading-status-text" class="loading-status-text">Auditing your fridge…</span>
+        </div>
+        <div class="skeleton skeleton-photo"></div>
+        <div class="skeleton-body">
+          <div class="skeleton skeleton-title"></div>
+          <div class="skeleton skeleton-meta"></div>
+          <div class="skeleton skeleton-audit"></div>
+          <div class="skeleton skeleton-line"></div>
+          <div class="skeleton skeleton-line short"></div>
+        </div>
+      </section>
+
+      <!-- Error Banner -->
+      <section id="error-section" class="error-card hidden" role="alert" aria-live="polite">
+        <p class="error-eyebrow">CHEF'S NOTE</p>
+        <p id="error-message" class="error-message"></p>
+        <button type="button" id="btn-retry" class="btn-secondary">Try Again</button>
+      </section>
+
+      <!-- Active Generated Recipe Card -->
+      <article id="recipe-section" class="result-card recipe-card hidden" aria-live="polite">
+        <div id="dish-photo-slot" class="dish-photo-slot">
+          <div id="dish-photo-shimmer" class="dish-photo-shimmer">
+            <span class="shimmer-label">Plating your dish…</span>
+          </div>
+          <img id="dish-photo-img" class="dish-photo-img hidden" alt="">
+          <span id="dish-photo-caption" class="dish-photo-caption hidden">AI-plated preview</span>
+        </div>
+        <div id="dish-photo-fallback" class="dish-photo-fallback hidden">
+          Dish photo unavailable—recipe is ready to cook.
         </div>
 
-        <p id="file-error" class="inline-error hidden" role="alert" aria-live="polite"></p>
-      </form>
+        <div class="recipe-content">
+          <header class="recipe-header">
+            <div class="recipe-badges">
+              <span id="recipe-category-badge" class="category-badge"></span>
+              <span class="saved-badge">Saved automatically</span>
+            </div>
+            <h2 id="recipe-title" class="recipe-title"></h2>
+            <p id="recipe-meta" class="recipe-meta"></p>
+            <p id="recipe-description" class="recipe-description"></p>
+            <div id="recipe-tags" class="tag-row"></div>
+          </header>
 
-      <p id="composer-helper" class="composer-helper">
-        Type what you have, snap your open fridge, or do both. Pantry basics like salt and oil are assumed.
-      </p>
-    </section>
+          <aside class="audit-box" aria-label="Budget and Nutrition Audit">
+            <p class="audit-header">BUDGET &amp; NUTRITION AUDIT</p>
+            <p id="recipe-audit" class="audit-text"></p>
+          </aside>
 
-    <!-- Loading Skeleton Card -->
-    <section id="loading-section" class="result-card loading-card hidden" aria-live="polite" aria-busy="true">
-      <div class="loading-status">
-        <span class="status-dot" aria-hidden="true"></span>
-        <span id="loading-status-text" class="loading-status-text">Auditing your fridge…</span>
-      </div>
-      <div class="skeleton skeleton-photo"></div>
-      <div class="skeleton-body">
-        <div class="skeleton skeleton-title"></div>
-        <div class="skeleton skeleton-meta"></div>
-        <div class="skeleton skeleton-audit"></div>
-        <div class="skeleton skeleton-line"></div>
-        <div class="skeleton skeleton-line short"></div>
-      </div>
-    </section>
+          <section class="recipe-block" aria-labelledby="ingredients-heading">
+            <h3 id="ingredients-heading" class="block-heading">Ingredients</h3>
+            <div class="ingredient-group">
+              <p class="ingredient-subhead from-fridge">From your fridge</p>
+              <ul id="fridge-ingredients-list" class="ingredient-list fridge-list"></ul>
+            </div>
+            <div id="pantry-group" class="ingredient-group">
+              <p class="ingredient-subhead">Pantry basics</p>
+              <ul id="pantry-ingredients-list" class="ingredient-list pantry-list"></ul>
+            </div>
+          </section>
 
-    <!-- Error Banner -->
-    <section id="error-section" class="error-card hidden" role="alert" aria-live="polite">
-      <p class="error-eyebrow">CHEF'S NOTE</p>
-      <p id="error-message" class="error-message"></p>
-      <button type="button" id="btn-retry" class="btn-secondary">Try Again</button>
-    </section>
+          <section class="recipe-block" aria-labelledby="steps-heading">
+            <h3 id="steps-heading" class="block-heading">Instructions</h3>
+            <ol id="recipe-steps-list" class="steps-list"></ol>
+          </section>
 
-    <!-- Recipe Result Card -->
-    <article id="recipe-section" class="result-card recipe-card hidden" aria-live="polite">
-      <!-- Dish Photo Slot (fixed aspect ratio to prevent layout shift) -->
-      <div id="dish-photo-slot" class="dish-photo-slot">
-        <div id="dish-photo-shimmer" class="dish-photo-shimmer">
-          <span class="shimmer-label">Plating your dish…</span>
+          <footer class="recipe-footer">
+            <button type="button" id="btn-clear" class="btn-secondary">Clear &amp; start over</button>
+            <div class="remove-link-controls">
+              <button type="button" id="btn-copy-remove" class="btn-ghost-danger">Copy remove link</button>
+              <a id="remove-link-anchor" href="#" target="_blank" rel="noopener" class="remove-link-open">Open</a>
+            </div>
+          </footer>
         </div>
-        <img id="dish-photo-img" class="dish-photo-img hidden" alt="">
-        <span id="dish-photo-caption" class="dish-photo-caption hidden">AI-plated preview</span>
+      </article>
+
+      <!-- Recently Generated Recipes -->
+      <section id="recent-section" class="library-section" aria-labelledby="recent-heading">
+        <div class="section-head">
+          <h2 id="recent-heading" class="section-eyebrow">RECENTLY GENERATED</h2>
+          <a href="#recipes" class="link-btn" data-nav="recipes">View all recipes &rarr;</a>
+        </div>
+        <div id="recent-grid" class="recipe-grid"></div>
+        <p id="recent-empty" class="empty-note hidden">
+          No saved recipes yet. Tell me what's in your fridge above and I'll start your library.
+        </p>
+      </section>
+    </section>
+
+    <!-- ==================== VIEW 2: RECIPES ==================== -->
+    <section id="view-recipes" class="view-section hidden" aria-label="All Recipes">
+      <div class="view-header-row">
+        <div>
+          <h1 class="view-title">All Recipes</h1>
+          <p id="recipes-count" class="view-meta">0 recipes</p>
+        </div>
+        <input
+          type="search"
+          id="recipes-filter-input"
+          class="inline-filter-input"
+          placeholder="Filter recipes…"
+          aria-label="Filter all recipes"
+        >
       </div>
-      <div id="dish-photo-fallback" class="dish-photo-fallback hidden">
-        Dish photo unavailable—recipe is ready to cook.
+      <div id="all-recipes-grid" class="recipe-grid"></div>
+      <div id="all-recipes-empty" class="empty-card hidden">
+        <p>Your recipe library is empty. Head to Home to cook what's in your fridge.</p>
+        <button type="button" class="btn-primary" data-nav="home">Go to Home</button>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: CATEGORIES ==================== -->
+    <section id="view-categories" class="view-section hidden" aria-label="Categories">
+      <div class="view-header-row">
+        <div>
+          <h1 class="view-title">Categories</h1>
+          <p class="view-meta">Browse saved meals automatically sorted by meal type.</p>
+        </div>
       </div>
 
-      <div class="recipe-content">
-        <header class="recipe-header">
-          <h2 id="recipe-title" class="recipe-title"></h2>
-          <p id="recipe-meta" class="recipe-meta"></p>
-        </header>
+      <div id="categories-grid" class="categories-grid" role="tablist" aria-label="Recipe categories"></div>
 
-        <!-- Signature Detail: Budget & Nutrition Audit -->
-        <aside class="audit-box" aria-label="Budget and Nutrition Audit">
-          <p class="audit-header">BUDGET &amp; NUTRITION AUDIT</p>
-          <p id="recipe-audit" class="audit-text"></p>
-        </aside>
+      <section id="category-results-section" class="library-section hidden" aria-live="polite">
+        <div class="section-head">
+          <h2 id="category-results-heading" class="section-eyebrow">DINNER</h2>
+        </div>
+        <div id="category-recipes-grid" class="recipe-grid"></div>
+        <p id="category-recipes-empty" class="empty-note hidden"></p>
+      </section>
+    </section>
 
-        <!-- Ingredients -->
-        <section class="recipe-block" aria-labelledby="ingredients-heading">
-          <h3 id="ingredients-heading" class="block-heading">Ingredients</h3>
-
-          <div class="ingredient-group">
-            <p class="ingredient-subhead from-fridge">From your fridge</p>
-            <ul id="fridge-ingredients-list" class="ingredient-list fridge-list"></ul>
-          </div>
-
-          <div id="pantry-group" class="ingredient-group">
-            <p class="ingredient-subhead">Pantry basics</p>
-            <ul id="pantry-ingredients-list" class="ingredient-list pantry-list"></ul>
-          </div>
-        </section>
-
-        <!-- Steps -->
-        <section class="recipe-block" aria-labelledby="steps-heading">
-          <h3 id="steps-heading" class="block-heading">Steps</h3>
-          <ol id="recipe-steps-list" class="steps-list"></ol>
-        </section>
-
-        <!-- Start Over -->
-        <footer class="recipe-footer">
-          <button type="button" id="btn-clear" class="btn-secondary">Clear &amp; start over</button>
-        </footer>
+    <!-- ==================== VIEW 4: WORD CLOUD ==================== -->
+    <section id="view-word-cloud" class="view-section hidden" aria-label="Word Cloud">
+      <div class="view-header-row">
+        <div>
+          <h1 class="view-title">Word Cloud</h1>
+          <p class="view-meta">Click any tag word to pull up matching budget recipes.</p>
+        </div>
       </div>
-    </article>
+
+      <div id="word-cloud-card" class="word-cloud-card">
+        <div id="word-cloud-canvas" class="word-cloud-canvas"></div>
+        <p id="word-cloud-empty" class="empty-note hidden">
+          No tags yet—generate your first recipe on Home and tags will appear here automatically.
+        </p>
+      </div>
+
+      <section id="tag-results-section" class="library-section hidden" aria-live="polite">
+        <div class="section-head">
+          <h2 id="tag-results-heading" class="section-eyebrow">RECIPES TAGGED</h2>
+          <button type="button" id="btn-clear-tag" class="link-btn">Clear filter</button>
+        </div>
+        <div id="tag-recipes-grid" class="recipe-grid"></div>
+      </section>
+    </section>
   </main>
+
+  <!-- ==================== RECIPE DETAIL OVERLAY ==================== -->
+  <div id="recipe-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div id="modal-backdrop" class="modal-backdrop"></div>
+    <div class="modal-sheet">
+      <button type="button" id="btn-close-modal" class="btn-close-modal" aria-label="Close recipe">&times;</button>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
 
   <script src="app.js"></script>
 </body>

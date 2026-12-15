@@ -1,66 +1,68 @@
-# Fridge Chef — Product Design Doc
+# Fridge Chef — Product Design Doc (v2: App Storage)
 
 **Author:** TBD
-**Status:** Draft v0.1
-**Last updated:** 2026-12-14
-**One-liner:** Tell a strict, nutrition-minded budget chef what's sitting in your fridge—by typing or snapping a photo—and get one balanced recipe with a dish photo that uses it up.
+**Status:** Draft v0.2 (`app-storage`)
+**Last updated:** 2026-12-15
+**One-liner:** Tell a strict, nutrition-minded budget chef what's in your fridge—by typing or snapping a photo—and get one balanced recipe with a dish photo that automatically categorizes, tags, and saves itself into a browsable kitchen library.
 
 ---
 
 ## 1. The user & the moment
 
-- **Who:** A budget-conscious home cook who tries to eat well and hates throwing away half-used groceries.
-- **When:** It's 6:30pm on a weeknight. They open the fridge, stare at an awkward mix of leftovers and odds and ends—half a bunch of spinach, two eggs, a stray sweet potato, a tub of plain yogurt—and feel the pull to order takeout because they can't see a real meal in front of them.
-- **Why now:** Generic recipe sites demand a shopping trip, and generic AI chat gives verbose, bloated lists of five vague ideas. Multimodal models can now look straight into a messy fridge and commit to one practical, nutritionally sound meal in seconds.
+- **Who:** A budget-conscious home cook who tries to eat well, hates throwing away half-used groceries, and wants to revisit past weeknight wins without maintaining a recipe binder.
+- **When:** It's 6:30pm on a weeknight. They open the fridge, stare at an awkward mix of leftovers and odds and ends—or they remember a great high-protein chickpea skillet they made two weeks ago—and want either a new zero-waste meal right now or a fast way to pull up a past recipe by ingredient, category, or tag.
+- **Why now:** Single-shot AI recipes disappear the moment you close the tab. Automatically saving each generated recipe and dish photo into a structured, tagged library turns one-off weeknight improvisations into a living, searchable budget cookbook with zero manual filing.
 
 ## 2. The contract (I/O)
 
-- **Input:** A single text box answering "What's in your fridge?" plus an optional photo upload of the fridge contents. The user can submit text, a photo, or both together in one action.
-- **Output:** One complete recipe—title, ingredients list (explicitly tying back to what the user provided, plus basic pantry staples like salt, oil, and water), step-by-step instructions, a concise budget/nutrition callout, and one AI-generated photo of the finished dish.
-- **The loop:** One-shot flow. Open app → type ingredients and/or upload a fridge photo → submit → read and cook the recipe. Starting over replaces the current result.
+- **Input:**
+  - **Generate:** A single text box answering "What's in your fridge?" plus an optional photo upload of the fridge contents (text, photo, or both). No manual category or tag selection—the AI infers both automatically.
+  - **Browse / Search:** A search bar on Home, 5 fixed meal categories (`breakfast`, `lunch`, `dinner`, `snacks`, `desserts`), and an interactive tag Word Cloud.
+  - **Remove:** A generated per-recipe removal URL (returned upon creation) that deletes both the recipe record and its stored dish image.
+- **Output:** One complete, auto-saved recipe containing title, short description, category, tag words, ingredients (split into fridge items and pantry basics), numbered instructions, cooking time, a strict budget/nutrition audit note, and an AI-generated dish photo persisted in Cloud Storage—immediately visible in Recent Recipes, All Recipes, Categories, and the Word Cloud.
+- **The loop:** Open Home → generate a new recipe from fridge contents (auto-saved, auto-categorized, auto-tagged) OR search/browse past recipes via Home, Recipes, Categories, or Word Cloud → cook.
 
 ## 3. The magical moment
 
-> "Wait, it actually turned my sad half-bag of spinach and leftover chickpeas into a real, high-protein dinner—and didn't make me buy a single thing."
+> "Wait, it actually turned my sad half-bag of spinach and leftover chickpeas into a real high-protein dinner—and filed it under Dinner with tags so I can find it again next Tuesday without lifting a finger."
 
-## 4. Scope: what we ARE building (v1)
+## 4. Scope: what we ARE building (v2)
 
-- A single input form with a text box ("What's in your fridge?") and an optional fridge photo uploader (either or both accepted).
-- Direct one-shot generation that turns the submitted text and/or photo into one structured recipe (title, ingredients, numbered steps).
-- A short budget and nutrition callout attached to the recipe—written in the strict budget-planner voice—highlighting protein/nutrient balance and how the leftover ingredients were stretched without waste.
-- One AI-generated photo of the finished dish displayed alongside the recipe.
-- A clean loading state while the recipe and dish photo generate, plus clear error handling if the input is empty or unreadable.
+- Automatic persistence of every generated recipe to Google Cloud Firestore (title, description, category, tag words, ingredients, instructions, cooking time, audit note, image name) and its AI-generated dish photo to Google Cloud Storage.
+- Automatic AI classification into one of 5 categories (`breakfast`, `lunch`, `dinner`, `snacks`, `desserts`) plus concise tag words per recipe.
+- Four top-level navigation views: **Home** (search bar, fridge-to-recipe generator, and recently generated recipes), **Recipes** (all saved recipes), **Categories** (browse by the 5 categories), and **Word Cloud** (visual frequency cloud of all tag words that filters matching recipes).
+- Full recipe detail view (opening any saved recipe card displays its photo, audit note, ingredients, instructions, category, and tags).
+- A generated removal URL per recipe (tokenized, no login required) that deletes both the Firestore document and its associated GCS image.
 
 ## 5. Scope: what we are NOT building
 
-- **No grocery store mapping or shopping lists** — the whole point is cooking what you already have, not sending you to the store.
-- **No dietary filters or allergy toggles** — adds form friction and kills the single-input contract; users can type constraints directly if needed.
-- **No meal planners or multi-day schedules** — solves tonight's dinner, not next week's calendar.
-- **No multi-recipe carousels or "pick from 3 options"** — decision fatigue is the exact problem we're removing; commit to one strong recipe.
-- **No follow-up chat or iterative tweaking** — keeps the interaction fast, single-shot, and focused.
-- **No user accounts, login, or saved recipe history** — zero-friction entry; nothing in v1 breaks without persistence.
-- **No ingredient-editing step between photo upload and generation** — uploading a photo submits directly so the flow stays one step, not a wizard.
+- **No user accounts or login** — single shared recipe library; zero friction to generate or browse.
+- **No in-app recipe editing or manual re-tagging** — keeps the library clean and avoids form/CMS bloat.
+- **No ratings, comments, or favorites** — not a social network; search, categories, and tags are enough to refind good meals.
+- **No grocery store mapping or shopping lists** — the point is cooking what you already have, not sending you to the store.
+- **No dietary filter checkboxes or allergy toggles** — users can type constraints directly into the fridge box if needed.
+- **No meal planners or multi-day calendars** — solves tonight's meal and builds a simple archive, not a weekly scheduler.
+- **No multi-recipe carousels or follow-up chat** — still commits to one strong recipe per fridge submission.
 
 ## 6. The signature detail
 
-The culinary voice is a strict, no-nonsense budget planner who cares deeply about nutrition and zero food waste. Every recipe reads like advice from a sharp, frugal nutritionist who respects your wallet and your macros: terse, practical, zero fluff, and mildly judgmental of wasted produce. Alongside the recipe, a compact "Budget & Nutrition Note" calls out exactly how the dish stretches the user's odd ingredients into a balanced plate (protein, fiber, approximate cost-saving angle) without lecturing or turning into a calorie-counting spreadsheet. If the copy sounds like a bubbly food blog with a three-paragraph backstory, it failed.
+The culinary voice remains a strict, no-nonsense budget planner focused on nutrition and zero food waste. Every saved recipe carries a stamped **Budget & Nutrition Audit** ledger box alongside its auto-assigned category badge and lowercase tag pills (`high-protein`, `one-pan`, `wilting-greens`, `under-15-min`). As the library grows, the **Word Cloud** becomes a visual fingerprint of how you actually eat on a budget—larger tags reflecting the ingredients and cooking styles you rescue most often.
 
 ## 7. Success: how we know it worked
 
-- **Primary:** ≥60% of users who submit their fridge contents report that they would actually cook the returned recipe (measured via a single post-result sanity check during v1 testing, or repeat weeknight return rate once live).
+- **Primary:** ≥50% of returning sessions either generate a new auto-saved recipe or open a previously saved recipe via Search, Categories, or the Word Cloud.
 - **Secondary:**
-  - End-to-end generation (recipe + dish photo) completes in under 10 seconds at the 90th percentile.
-  - Zero hallucinated specialty ingredients that weren't in the user's text/photo (excluding basic pantry staples: salt, pepper, oil, water).
-- **What we're NOT measuring:** Total signups (no accounts), time on page (longer means they're confused or waiting), or social shares.
+  - 100% of generated recipes persist cleanly to Firestore with valid category (`breakfast`/`lunch`/`dinner`/`snacks`/`desserts`), tags, and GCS dish image (when image generation succeeds).
+  - Visiting a recipe's generated removal URL cleanly removes both the Firestore document and its GCS image object with zero orphaned blobs.
+- **What we're NOT measuring:** Signups (no accounts), social shares, or total tags created for vanity.
 
 ## 8. Open questions
 
-- [ ] When a user uploads a dark or cluttered fridge photo with no text, how accurately does the vision model identify usable ingredients vs. guessing?
-- [ ] What exact set of assumed pantry staples (salt, pepper, cooking oil, water, basic spices) should be allowed without feeling like a "cheat"?
-- [ ] Should the recipe text stream/render before the AI dish photo finishes generating, or appear together as one reveal?
-- [ ] What is the per-request API cost ceiling for running vision/text recipe generation plus image generation on every submission?
+- [ ] When a user clicks the generated removal URL in a browser, should it show a 1-click "Confirm Delete" page (preventing accidental link-preview/crawler deletion) or delete immediately on `DELETE` API call?
+- [ ] How many recipes should appear in the "Recently Generated" list on Home (e.g., latest 6 cards)?
+- [ ] Should search on Home match across title, description, ingredients, and tag words?
 
 ## 9. Handoff
 
-- **For UX:** Make a single-input screen with both a text box and a photo upload feel effortless—not like a form—and give the strict, nutrition-minded budget voice real visual character on the recipe card.
-- **For Eng:** Deliver one grounded recipe (zero hallucinated non-pantry ingredients from text or messy fridge photos) plus a matching dish photo fast enough that the wait doesn't kill the weeknight impulse.
+- **For UX:** Expand the single-screen kitchen-ledger layout to a 4-item top navigation (`Home`, `Recipes`, `Categories`, `Word Cloud`) without losing the dead-simple, zero-clutter feel of the fridge input on Home.
+- **For Eng:** Design a clean Firestore recipe schema and GCS image storage flow that auto-saves seamlessly after generation, serves fast category/tag/search queries, and provides a safe tokenized removal URL that cleans up both Firestore and GCS.
