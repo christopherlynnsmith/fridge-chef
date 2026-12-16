@@ -61,7 +61,7 @@ class GeneratedRecipePayload(BaseModel):
 
 
 class StoredRecipe(BaseModel):
-    """Public recipe representation returned by browse/detail APIs (no deleteToken)."""
+    """Public and admin recipe representation."""
 
     id: str
     title: str
@@ -79,10 +79,32 @@ class StoredRecipe(BaseModel):
     createdAt: str
 
 
-class CreateRecipeResponse(StoredRecipe):
-    """Returned on POST /api/recipe creation — includes the tokenized removal URL."""
+class AdminLoginRequest(BaseModel):
+    """Request body for POST /api/admin/login."""
 
-    removeUrl: str
+    username: str
+    password: str
+
+
+class AdminAuthResponse(BaseModel):
+    """Response body for admin auth status endpoints."""
+
+    authenticated: bool
+    username: Optional[str] = None
+
+
+class BulkDeleteRequest(BaseModel):
+    """Request body for POST /api/admin/recipes/bulk-delete."""
+
+    ids: list[str] = Field(..., min_length=1, max_length=100)
+
+
+class BulkDeleteResponse(BaseModel):
+    """Response body for POST /api/admin/recipes/bulk-delete."""
+
+    deletedIds: list[str]
+    imagesDeleted: int
+    notFoundIds: list[str]
 
 
 class DishImageRequest(BaseModel):

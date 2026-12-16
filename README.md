@@ -9,7 +9,7 @@ Fridge Chef is a web app that turns whatever random ingredients are sitting in y
 - **Categories** — Filter saved meals across the 5 meal categories with live counts.
 - **Word Cloud** — Explore an interactive frequency cloud of all AI-generated tag words and click any tag to view matching recipes.
 
-There is no login required; every generated recipe includes a private tokenized **removal URL** (`/remove/{id}?token=...`) that permanently deletes both the recipe record from Firestore and its dish photo from Google Cloud Storage.
+The public app requires no login. Recipe management lives at an unlisted **Admin Console (`/admin-recipe`)**—not linked anywhere in the public UI—where an admin user (`admin` + `ADMIN_PASSWORD` from `backend/.env`) can view all saved recipes with their tag words, search/filter by recipe name, category, or tag words, and permanently delete single or bulk-selected recipes (removing both the Firestore document and its Google Cloud Storage dish photo after a confirmation prompt).
 
 ---
 
@@ -17,9 +17,9 @@ There is no login required; every generated recipe includes a private tokenized 
 
 The three design docs in the project root are the source of truth for the entire system—anyone joining the project can read them to understand why the app is built the way it is:
 
-- **[product.md](product.md)** — Product spec: target user and moment, I/O contract, magical moment, v2 scope and deliberate cuts, signature voice, and success metrics.
-- **[ui.md](ui.md)** — UX design doc: 4-tab layout (`Home`, `Recipes`, `Categories`, `Word Cloud`), defining interaction, Recipe Detail Overlay, removal confirmation flow, visual notes, and accessibility.
-- **[engineering.md](engineering.md)** — Engineering design doc: Firestore recipe schema, Cloud Storage image design, API surface, key trade-offs, risks, cost estimates, and the offline `pytest` testing strategy.
+- **[product.md](product.md)** — Product spec: target user and moment, I/O contract, magical moment, v2 scope and deliberate cuts, signature voice, `/admin-recipe` management requirements, and success metrics.
+- **[ui.md](ui.md)** — UX design doc: 4-tab layout (`Home`, `Recipes`, `Categories`, `Word Cloud`), defining interaction, Recipe Detail Overlay, unlisted `/admin-recipe` login and bulk-delete confirmation UI, visual notes, and accessibility.
+- **[engineering.md](engineering.md)** — Engineering design doc: Firestore recipe schema, Cloud Storage image design, HMAC-cookie admin auth, API surface, key trade-offs, risks, cost estimates, and the offline `pytest` testing strategy.
 
 ---
 
@@ -37,7 +37,8 @@ codingjam-fridge-chef/
 ├── scripts/
 │   └── infra-setup.sh     # Idempotent gcloud setup & Cloud Run deploy script
 ├── backend/
-│   ├── main.py            # FastAPI server, API routes, removal URL, static mount
+│   ├── main.py            # FastAPI server, public & /api/admin/* routes, static mount
+│   ├── admin_auth.py      # Constant-time admin login & HMAC-SHA256 session cookies
 │   ├── models.py          # Pydantic recipe schema & API models
 │   ├── prompts.py         # Strict budget-nutritionist prompt + categorization/tags
 │   ├── recipe_service.py  # Input validation, tag normalization, Gemini helpers
@@ -47,9 +48,11 @@ codingjam-fridge-chef/
 │   ├── .env.example       # Environment variable template
 │   └── tests/             # Offline pytest unit & integration tests (mocked)
 └── frontend/
-    ├── index.html         # 4-tab SPA (Home, Recipes, Categories, Word Cloud)
-    ├── style.css          # Warm pantry kitchen-ledger styling
-    └── app.js             # Hash routing, image compression, progressive reveal
+    ├── index.html         # 4-tab public SPA (Home, Recipes, Categories, Word Cloud)
+    ├── style.css          # Warm pantry kitchen-ledger styling (public + admin)
+    ├── app.js             # Hash routing, image compression, progressive reveal
+    ├── admin.html         # Unlisted /admin-recipe login & management console
+    └── admin.js           # Admin search, tag display, single & bulk delete modal
 ```
 
 ---
@@ -84,12 +87,14 @@ codingjam-fridge-chef/
    cp .env.example .env
    ```
 
-4. Edit `backend/.env` and add your credentials:
+4. Edit `backend/.env` and add your credentials (including a strong generated password for the `/admin-recipe` console):
    ```dotenv
    GEMINI_API_KEY=your_api_key_here
    RECIPE_MODEL=gemini-4-hydrogen
    IMAGE_MODEL=gemini-3.1-flash-lite-image
    ENABLE_DISH_IMAGE=true
+   ADMIN_USERNAME=admin
+   ADMIN_PASSWORD=your_strong_generated_password
    # Optional: set GCS_BUCKET_NAME + GOOGLE_CLOUD_PROJECT to use Firestore & GCS locally
    # Otherwise defaults to in-memory storage for quick local dev.
    ```
@@ -99,7 +104,7 @@ codingjam-fridge-chef/
 
 ## Running the Dev Server
 
-FastAPI serves both the API (`/api/*`, `/remove/*`) and the vanilla HTML/CSS/JS frontend (`/`) from a single URL—no separate frontend server or Node.js build step is required.
+FastAPI serves both the API (`/api/*`, `/admin-recipe`) and the vanilla HTML/CSS/JS frontend (`/`) from a single URL—no separate frontend server or Node.js build step is required.
 
 From `backend/`:
 
@@ -107,13 +112,15 @@ From `backend/`:
 uv run uvicorn main:app --reload
 ```
 
-Then open **http://localhost:8000** in your browser.
+Then open:
+- **Public app:** http://localhost:8000
+- **Admin console (unlisted):** http://localhost:8000/admin-recipe *(sign in with `admin` and `ADMIN_PASSWORD` from `backend/.env`)*
 
 ---
 
 ## Running Tests
 
-The test suite mocks Gemini, Firestore, and Cloud Storage so all 38 tests run offline, deterministically, and at zero cost. From `backend/`:
+The test suite mocks Gemini, Firestore, and Cloud Storage so all 42 tests run offline, deterministically, and at zero cost. From `backend/`:
 
 ```bash
 uv run pytest -v
@@ -135,6 +142,6 @@ This enables the required GCP APIs, creates the `fridge-chef` Firestore Native-m
 
 - **Firestore Database:** `fridge-chef` (Native mode, configurable via `FIRESTORE_DATABASE`)
 - **Firestore Collection:** `recipes` (configurable via `FIRESTORE_COLLECTION`), keyed by UUID `id`
-- **Document fields:** `id`, `title`, `description`, `category` (`breakfast` | `lunch` | `dinner` | `snacks` | `desserts`), `tags`, `ingredients` (`fridge` + `pantry`), `instructions`, `cookingTime`, `servings`, `auditNote`, `imageName`, `imagePrompt`, `deleteToken`, `createdAt`
+- **Document fields:** `id`, `title`, `description`, `category` (`breakfast` | `lunch` | `dinner` | `snacks` | `desserts`), `tags`, `ingredients` (`fridge` + `pantry`), `instructions`, `cookingTime`, `servings`, `auditNote`, `imageName`, `imagePrompt`, `createdAt`
 - **When and how the `recipes` collection is created:** Cloud Firestore is schemaless—there is no separate create-collection step in `gcloud` or `scripts/infra-setup.sh`. The `recipes` collection is created **automatically on the first recipe generation**, when `POST /api/recipe` calls `FirestoreRecipeRepository.save()` (`backend/storage.py`) and writes the first document via `collection.document(id).set(doc)`. Likewise, Firestore automatically hides an empty collection in the Cloud Console if all recipe documents are deleted, and recreates it on the next generated recipe.
-- **Cloud Storage Bucket:** `gs://fridge-chef-images-<project>` (uniform bucket-level access). Generated dish photos are uploaded as `recipes/<recipe_id>.jpg` (`imageName` stored on the Firestore document) and streamed through `GET /api/images/recipes/<recipe_id>.jpg`. Deleting a recipe via its tokenized `/remove/{id}?token=...` URL deletes both the Firestore document and its GCS image.
+- **Cloud Storage Bucket:** `gs://fridge-chef-images-<project>` (uniform bucket-level access). Generated dish photos are uploaded as `recipes/<recipe_id>.jpg` (`imageName` stored on the Firestore document) and streamed through `GET /api/images/recipes/<recipe_id>.jpg`. Deleting one or more recipes from `/admin-recipe` deletes both the Firestore document(s) and their GCS dish image(s).

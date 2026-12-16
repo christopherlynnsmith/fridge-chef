@@ -34,6 +34,17 @@ There should be 4 top level items on the navigation.
 4. word cloud: The word cloud page should display a word cloud of all the tag words.
 
 
+### Admin section
+The app needs an admin login section to allow an admin user to delete recipes from the database, and also remove images from the cloud storage.
+
+The password can be generated using an online password generator.  The user name can be "admin".
+
+The admin url should be "/admin-recipe".
+
+The admin section should allow the admin to view  all recipes, delete any recipe and search and find a recipe to delete.
+The search can be done by recipe name, category or tag words. The UI inside the admin section can show  tag words also.
+
+
 ### Page structure:
 
 

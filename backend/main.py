@@ -1,27 +1,34 @@
-"""Fridge Chef v2 — FastAPI backend with Firestore, Cloud Storage, and Gemini."""
+"""Fridge Chef v2 — FastAPI backend with Firestore, Cloud Storage, Gemini, and /admin-recipe."""
 
 from datetime import datetime, timezone
-import hmac
-import html
 import logging
 import os
 from pathlib import Path
-import secrets
 import time
 from typing import Optional
 import uuid
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from google import genai
 from google.genai import types
 
+from admin_auth import (
+    ADMIN_COOKIE_NAME,
+    DEFAULT_SESSION_TTL_SECONDS,
+    create_admin_session_token,
+    verify_admin_credentials,
+    verify_admin_session_token,
+)
 from models import (
+    AdminAuthResponse,
+    AdminLoginRequest,
+    BulkDeleteRequest,
+    BulkDeleteResponse,
     CategoriesResponse,
-    CreateRecipeResponse,
     DeleteRecipeResponse,
     DishImageRequest,
     DishImageResponse,
@@ -66,6 +73,16 @@ def _dish_image_enabled() -> bool:
     return os.getenv("ENABLE_DISH_IMAGE", "true").strip().lower() != "false"
 
 
+def _admin_credentials() -> tuple[str, str]:
+    username = (os.getenv("ADMIN_USERNAME") or "admin").strip()
+    password = os.getenv("ADMIN_PASSWORD") or ""
+    return username, password
+
+
+def _admin_session_secret() -> str:
+    return os.getenv("ADMIN_SESSION_SECRET") or (os.getenv("ADMIN_PASSWORD") or "")
+
+
 def _create_client():
     """Create a fresh Gemini client for each request with a 30s HTTP timeout."""
     http_options = types.HttpOptions(timeout=30_000)
@@ -96,14 +113,14 @@ def _validate_image_path(image_name: str) -> str:
     return clean
 
 
-def _verify_delete_token(recipe_id: str, token: str) -> dict:
-    raw = recipe_repo.get_raw(recipe_id)
-    if not raw:
-        raise HTTPException(status_code=404, detail="Recipe not found.")
-    expected = raw.get("deleteToken") or ""
-    if not token or not expected or not hmac.compare_digest(token, expected):
-        raise HTTPException(status_code=403, detail="Invalid or missing removal token.")
-    return raw
+def require_admin(request: Request) -> str:
+    """FastAPI dependency enforcing a valid signed admin session cookie."""
+    secret = _admin_session_secret()
+    token = request.cookies.get(ADMIN_COOKIE_NAME)
+    username = verify_admin_session_token(token, secret)
+    if not username:
+        raise HTTPException(status_code=401, detail="Admin authentication required.")
+    return username
 
 
 def _delete_recipe_and_image(recipe_id: str, raw_doc: dict) -> bool:
@@ -122,13 +139,12 @@ def _delete_recipe_and_image(recipe_id: str, raw_doc: dict) -> bool:
 # --- Generation & Auto-Save Routes ---
 
 
-@app.post("/api/recipe", response_model=CreateRecipeResponse)
+@app.post("/api/recipe", response_model=StoredRecipe)
 async def create_recipe(
-    request: Request,
     ingredients_text: Optional[str] = Form(default=None),
     fridge_photo: Optional[UploadFile] = File(default=None),
 ):
-    """Generate one grounded recipe, auto-save to Firestore, and return with removeUrl."""
+    """Generate one grounded recipe and auto-save to Firestore."""
     start = time.perf_counter()
 
     image_bytes: Optional[bytes] = None
@@ -165,7 +181,6 @@ async def create_recipe(
         ) from exc
 
     recipe_id = uuid.uuid4().hex
-    delete_token = secrets.token_urlsafe(24)
     created_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
     doc = {
@@ -184,7 +199,6 @@ async def create_recipe(
         "auditNote": generated.auditNote,
         "imageName": None,
         "imagePrompt": generated.imagePrompt,
-        "deleteToken": delete_token,
         "createdAt": created_at,
     }
 
@@ -197,9 +211,6 @@ async def create_recipe(
             detail="Recipe was created, but saving to storage failed. Please try again.",
         ) from exc
 
-    base_url = str(request.base_url).rstrip("/")
-    remove_url = f"{base_url}/remove/{recipe_id}?token={delete_token}"
-
     elapsed_ms = int((time.perf_counter() - start) * 1000)
     logger.info(
         "recipe_saved_id=%s category=%s latency_ms=%d has_photo=%s",
@@ -208,7 +219,7 @@ async def create_recipe(
         elapsed_ms,
         bool(validated.image_bytes),
     )
-    return CreateRecipeResponse(**stored.model_dump(), removeUrl=remove_url)
+    return stored
 
 
 @app.post("/api/dish-image", response_model=DishImageResponse)
@@ -265,7 +276,7 @@ async def create_dish_image(request: DishImageRequest):
     )
 
 
-# --- Browse, Search, Categories, Word Cloud & Image Proxy Routes ---
+# --- Public Browse, Search, Categories, Word Cloud & Image Proxy Routes ---
 
 
 @app.get("/api/recipes", response_model=RecipeListResponse)
@@ -326,103 +337,124 @@ async def get_dish_image(image_name: str):
     )
 
 
-# --- Tokenized Removal URL Routes (No Login Required) ---
+# --- Admin Console & Authenticated Admin API (/admin-recipe, /api/admin/*) ---
 
 
-@app.delete("/api/recipes/{recipe_id}", response_model=DeleteRecipeResponse)
-async def delete_recipe_api(
-    recipe_id: str,
-    token: str = Query(..., min_length=1),
+@app.get("/admin-recipe", include_in_schema=False)
+async def admin_recipe_page():
+    """Serve the unlisted Admin Console UI."""
+    admin_html = Path(__file__).resolve().parent.parent / "frontend" / "admin.html"
+    if not admin_html.exists():
+        raise HTTPException(status_code=404, detail="Admin UI not found.")
+    return FileResponse(admin_html, media_type="text/html")
+
+
+@app.post("/api/admin/login", response_model=AdminAuthResponse)
+async def admin_login(payload: AdminLoginRequest, request: Request, response: Response):
+    """Authenticate admin credentials and issue an HttpOnly signed session cookie."""
+    expected_user, expected_pass = _admin_credentials()
+    if not expected_pass:
+        raise HTTPException(
+            status_code=503,
+            detail="Admin login is not configured (ADMIN_PASSWORD is unset).",
+        )
+    if not verify_admin_credentials(
+        payload.username,
+        payload.password,
+        expected_username=expected_user,
+        expected_password=expected_pass,
+    ):
+        raise HTTPException(status_code=401, detail="Invalid username or password.")
+
+    token = create_admin_session_token(
+        expected_user,
+        _admin_session_secret(),
+        ttl_seconds=DEFAULT_SESSION_TTL_SECONDS,
+    )
+    is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    response.set_cookie(
+        key=ADMIN_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        max_age=DEFAULT_SESSION_TTL_SECONDS,
+        path="/",
+    )
+    return AdminAuthResponse(authenticated=True, username=expected_user)
+
+
+@app.post("/api/admin/logout", response_model=AdminAuthResponse)
+async def admin_logout(response: Response):
+    """Clear the admin session cookie."""
+    response.delete_cookie(key=ADMIN_COOKIE_NAME, path="/")
+    return AdminAuthResponse(authenticated=False, username=None)
+
+
+@app.get("/api/admin/me", response_model=AdminAuthResponse)
+async def admin_me(username: str = Depends(require_admin)):
+    """Check whether the current request has a valid admin session."""
+    return AdminAuthResponse(authenticated=True, username=username)
+
+
+@app.get("/api/admin/recipes", response_model=RecipeListResponse)
+async def admin_list_recipes(
+    q: Optional[str] = Query(default=None, max_length=120),
+    category: Optional[str] = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=200),
+    _admin: str = Depends(require_admin),
 ):
-    """Delete a recipe and its GCS image using its generated removal token."""
-    raw = _verify_delete_token(recipe_id, token)
+    """List/search recipes for the admin console (by name, category, or tag words)."""
+    if category is not None and category.strip() and category.strip().lower() not in VALID_CATEGORIES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid category. Choose one of: {', '.join(VALID_CATEGORIES)}",
+        )
+    recipes, total = recipe_repo.list_all(
+        limit=limit,
+        category=category or None,
+        query=q,
+    )
+    return RecipeListResponse(recipes=recipes, total=total)
+
+
+@app.delete("/api/admin/recipes/{recipe_id}", response_model=DeleteRecipeResponse)
+async def admin_delete_recipe(
+    recipe_id: str,
+    _admin: str = Depends(require_admin),
+):
+    """Permanently delete one recipe from Firestore and its image from GCS."""
+    raw = recipe_repo.get_raw(recipe_id)
+    if not raw:
+        raise HTTPException(status_code=404, detail="Recipe not found.")
     image_deleted = _delete_recipe_and_image(recipe_id, raw)
     return DeleteRecipeResponse(deleted=True, id=recipe_id, imageDeleted=image_deleted)
 
 
-@app.get("/remove/{recipe_id}", response_class=HTMLResponse)
-async def remove_recipe_confirm_page(
-    recipe_id: str,
-    token: str = Query(default=""),
+@app.post("/api/admin/recipes/bulk-delete", response_model=BulkDeleteResponse)
+async def admin_bulk_delete_recipes(
+    payload: BulkDeleteRequest,
+    _admin: str = Depends(require_admin),
 ):
-    """Safe 1-click confirmation page for the generated removal URL (does not delete on GET)."""
-    raw = _verify_delete_token(recipe_id, token)
-    safe_title = html.escape(raw.get("title") or "Untitled Recipe")
-    safe_id = html.escape(recipe_id)
-    safe_token = html.escape(token)
-    img_html = ""
-    if raw.get("imageName"):
-        img_url = html.escape(image_name_to_url(raw["imageName"]) or "")
-        img_html = f'<img src="{img_url}" alt="{safe_title}" style="width:100%;max-height:240px;object-fit:cover;border-radius:8px;margin-bottom:16px;">'
+    """Permanently delete multiple recipes from Firestore and their images from GCS."""
+    deleted_ids: list[str] = []
+    not_found_ids: list[str] = []
+    images_deleted = 0
 
-    page_html = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Remove Recipe — Fridge Chef</title>
-  <style>
-    body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #faf8f3; color: #1f2421; margin: 0; padding: 40px 20px; }}
-    .card {{ max-width: 480px; margin: 0 auto; background: #fff; border: 1.5px solid #ddd6c7; border-radius: 12px; padding: 24px; }}
-    .eyebrow {{ font-family: ui-monospace, monospace; font-size: 12px; letter-spacing: .08em; color: #8f2d1e; margin: 0 0 8px; }}
-    h1 {{ font-size: 22px; margin: 0 0 12px; }}
-    p {{ color: #4e5650; line-height: 1.5; margin: 0 0 18px; }}
-    .actions {{ display: flex; gap: 12px; align-items: center; }}
-    button {{ min-height: 44px; padding: 0 18px; background: #8f2d1e; color: #fff; border: none; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 15px; }}
-    a {{ color: #2e5e3e; text-decoration: none; font-weight: 500; }}
-  </style>
-</head>
-<body>
-  <main class="card">
-    <p class="eyebrow">FRIDGE CHEF · REMOVE RECIPE</p>
-    <h1>{safe_title}</h1>
-    {img_html}
-    <p>This will permanently delete the saved recipe from Firestore and remove its dish photo from Cloud Storage.</p>
-    <form method="POST" action="/remove/{safe_id}" class="actions">
-      <input type="hidden" name="token" value="{safe_token}">
-      <button type="submit">Permanently delete recipe &amp; image</button>
-      <a href="/">Cancel</a>
-    </form>
-  </main>
-</body>
-</html>"""
-    return HTMLResponse(content=page_html)
+    for recipe_id in dict.fromkeys(payload.ids):
+        raw = recipe_repo.get_raw(recipe_id)
+        if not raw:
+            not_found_ids.append(recipe_id)
+            continue
+        if _delete_recipe_and_image(recipe_id, raw):
+            images_deleted += 1
+        deleted_ids.append(recipe_id)
 
-
-@app.post("/remove/{recipe_id}", response_class=HTMLResponse)
-async def remove_recipe_execute(
-    recipe_id: str,
-    token: str = Form(default=""),
-):
-    """Execute permanent removal of both recipe doc and GCS image."""
-    raw = _verify_delete_token(recipe_id, token)
-    safe_title = html.escape(raw.get("title") or "Recipe")
-    _delete_recipe_and_image(recipe_id, raw)
-    page_html = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Recipe Deleted — Fridge Chef</title>
-  <style>
-    body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #faf8f3; color: #1f2421; margin: 0; padding: 40px 20px; }}
-    .card {{ max-width: 480px; margin: 0 auto; background: #fff; border: 1.5px solid #ddd6c7; border-radius: 12px; padding: 24px; }}
-    .eyebrow {{ font-family: ui-monospace, monospace; font-size: 12px; letter-spacing: .08em; color: #2e5e3e; margin: 0 0 8px; }}
-    h1 {{ font-size: 22px; margin: 0 0 12px; }}
-    p {{ color: #4e5650; line-height: 1.5; margin: 0 0 18px; }}
-    a {{ display: inline-flex; align-items: center; min-height: 44px; padding: 0 18px; background: #2e5e3e; color: #fff; border-radius: 8px; text-decoration: none; font-weight: 600; }}
-  </style>
-</head>
-<body>
-  <main class="card">
-    <p class="eyebrow">FRIDGE CHEF · REMOVED</p>
-    <h1>Recipe and dish photo deleted.</h1>
-    <p><strong>{safe_title}</strong> and its stored dish image have been permanently removed.</p>
-    <a href="/">Return to Fridge Chef</a>
-  </main>
-</body>
-</html>"""
-    return HTMLResponse(content=page_html)
+    return BulkDeleteResponse(
+        deletedIds=deleted_ids,
+        imagesDeleted=images_deleted,
+        notFoundIds=not_found_ids,
+    )
 
 
 @app.get("/api/health")

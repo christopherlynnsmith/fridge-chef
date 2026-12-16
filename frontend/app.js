@@ -70,8 +70,6 @@
   const pantryIngredientsList = document.getElementById("pantry-ingredients-list");
   const recipeStepsList = document.getElementById("recipe-steps-list");
   const btnClear = document.getElementById("btn-clear");
-  const btnCopyRemove = document.getElementById("btn-copy-remove");
-  const removeLinkAnchor = document.getElementById("remove-link-anchor");
 
   // Recent / All / Categories / Word Cloud
   const recentGrid = document.getElementById("recent-grid");
@@ -107,7 +105,6 @@
   let isSubmitting = false;
   let loadingTimer = null;
   let activeRequestId = 0;
-  let activeRemoveUrl = "";
   let selectedCategory = null;
   let selectedTag = null;
   let searchDebounce = null;
@@ -689,10 +686,6 @@
     renderList(pantryIngredientsList, pantryItems);
     renderList(recipeStepsList, recipe.instructions || []);
 
-    activeRemoveUrl = recipe.removeUrl || "";
-    btnCopyRemove.textContent = "Copy remove link";
-    removeLinkAnchor.href = activeRemoveUrl || "#";
-
     composerHelper.classList.add("hidden");
     errorSection.classList.add("hidden");
     loadingSection.classList.add("hidden");
@@ -839,19 +832,6 @@
   btnClearTag.addEventListener("click", () => {
     selectedTag = null;
     loadWordCloud();
-  });
-
-  btnCopyRemove.addEventListener("click", async () => {
-    if (!activeRemoveUrl) return;
-    try {
-      await navigator.clipboard.writeText(activeRemoveUrl);
-      btnCopyRemove.textContent = "Copied!";
-      setTimeout(() => {
-        btnCopyRemove.textContent = "Copy remove link";
-      }, 1800);
-    } catch {
-      btnCopyRemove.textContent = "Copy failed";
-    }
   });
 
   textarea.addEventListener("input", () => {

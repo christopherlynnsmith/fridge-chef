@@ -9,7 +9,7 @@
 
 ## 1. Summary
 
-Fridge Chef v2 (`app-storage`) extends the stateless FastAPI + vanilla JS + `google-genai` app with persistent recipe storage in **Google Cloud Firestore** and dish-image storage in **Google Cloud Storage (GCS)**, plus AI-powered auto-categorization (`breakfast`, `lunch`, `dinner`, `snacks`, `desserts`), tag words, and a 4-tab browsing experience (`Home`, `Recipes`, `Categories`, `Word Cloud`). Every generated recipe auto-saves to Firestore immediately upon creation and receives a cryptographic per-recipe removal URL (`/remove/{id}?token=...`) that deletes both the Firestore document and its GCS image without requiring user accounts or login. Keeping the same single-container Cloud Run architecture—with thin `RecipeRepository` (Firestore) and `ImageStorage` (GCS) adapters—keeps deployment simple and makes offline `pytest` testing fast and deterministic.
+Fridge Chef v2 (`app-storage`) extends the stateless FastAPI + vanilla JS + `google-genai` app with persistent recipe storage in **Google Cloud Firestore** and dish-image storage in **Google Cloud Storage (GCS)**, plus AI-powered auto-categorization (`breakfast`, `lunch`, `dinner`, `snacks`, `desserts`), tag words, and a 4-tab browsing experience (`Home`, `Recipes`, `Categories`, `Word Cloud`). Every generated recipe auto-saves to Firestore immediately upon creation. Recipe deletion is restricted to an unlisted admin console at `/admin-recipe` (username `admin`, password configured via `ADMIN_PASSWORD` in `backend/.env`) authenticated with a stateless HMAC-signed HttpOnly session cookie, supporting search by recipe name, category, or tag words and single or bulk deletion of both Firestore documents and their GCS dish images. Keeping the same single-container Cloud Run architecture—with thin `RecipeRepository` (Firestore) and `ImageStorage` (GCS) adapters—keeps deployment simple and makes offline `pytest` testing fast and deterministic.
 
 ---
 
@@ -29,7 +29,7 @@ Fridge Chef v2 (`app-storage`) extends the stateless FastAPI + vanilla JS + `goo
 - Automatically classify every generated recipe into one of 5 categories (`breakfast`, `lunch`, `dinner`, `snacks`, `desserts`) and generate 3–6 normalized lowercase tag words plus a concise description and cooking time.
 - Auto-save every generated recipe document to **Google Cloud Firestore** and upload its AI-generated dish photo to **Google Cloud Storage**, recording `imageName` on the recipe document.
 - Serve fast APIs for the 4 navigation views: Home (search + recent 6 recipes), Recipes (all recipes), Categories (5 categories with live counts), and Word Cloud (tag frequency map + tag filtering).
-- Provide a tokenized per-recipe removal URL that safely deletes both the Firestore recipe document and its associated GCS blob without requiring login.
+- Provide an unlisted `/admin-recipe` admin login (`admin` + `ADMIN_PASSWORD` in `backend/.env`) with search/filtering by recipe name, category, or tag words and single + bulk deletion that removes both Firestore documents and their GCS dish images (removing the old public `/remove/{id}` endpoints and UI link).
 - Keep all unit and integration tests 100% offline with mocked Gemini, Firestore, and GCS clients.
 
 **Non-goals (v2):**
@@ -47,7 +47,7 @@ flowchart LR
   API -->|Multimodal JSON prompt| TextModel[(Gemini Flash via Vertex AI)]
   TextModel -->|Recipe + category + tags + imagePrompt| API
   API -->|Auto-save recipe doc| FS[(Cloud Firestore: recipes)]
-  API -->|Recipe + id + removeUrl| Browser
+  API -->|Recipe JSON| Browser
 
   Browser -->|2. POST /api/dish-image with recipeId| API
   API -->|Image prompt| ImageModel[(Gemini Image via Vertex AI)]
@@ -59,14 +59,14 @@ flowchart LR
   Browser -->|GET /api/recipes, /categories, /tags| API
   Browser -->|GET /api/images/name| API
   API -->|Read blob| GCS
-  Browser -->|GET & POST /remove/id?token=...| API
+  Admin[Admin UI /admin-recipe] -->|Login + Single/Bulk Delete| API
   API -->|Delete doc + blob| FS
   API -->|Delete blob| GCS
 ```
 
 **What's here:**
 - **Vanilla HTML/CSS/JS Frontend (`frontend/`)** — Hash-routed 4-tab SPA (`#home`, `#recipes`, `#categories`, `#word-cloud`) with a shared Recipe Detail Overlay, still served directly by FastAPI with zero build step.
-- **FastAPI Backend (`backend/main.py`)** — Orchestrates generation, auto-save, browse/search/category/tag endpoints, GCS image proxying, and the tokenized `/remove/{id}` confirmation & deletion flow.
+- **FastAPI Backend (`backend/main.py`, `backend/admin_auth.py`)** — Orchestrates generation, auto-save, browse/search/category/tag endpoints, GCS image proxying, and stateless HMAC-cookie admin authentication + single/bulk deletion under `/admin-recipe` and `/api/admin/*`.
 - **Storage Layer (`backend/storage.py`)** — Clean `RecipeRepository` (`FirestoreRecipeRepository` + `InMemoryRecipeRepository` for tests/local fallback) and `ImageStorage` (`GCSImageStorage` + `InMemoryImageStorage`).
 - **Google Cloud Firestore (`recipes` collection)** — Stores structured recipe documents with category, tags, ingredients, instructions, cooking time, `imageName`, `deleteToken`, and `createdAt`.
 - **Google Cloud Storage (GCS Bucket)** — Stores generated dish photos as `recipes/{recipe_id}.jpg` under uniform bucket-level access (no public bucket ACLs required).
@@ -74,7 +74,7 @@ flowchart LR
 **What's deliberately NOT here:**
 - **No public GCS bucket ACLs** — Streaming images through `GET /api/images/{image_name}` with `Cache-Control` headers avoids IAM/public-bucket org policy issues on GCP sandbox projects.
 - **No external search service** — At <10k recipes, filtering Firestore results in Python (or querying by `category` / `array_contains` on `tags`) is sub-200ms and costs \$0.
-- **No auth service or session store** — Per-recipe `secrets.token_urlsafe(24)` removal tokens protect deletion without login friction.
+- **No external auth provider or session database** — Single-admin login (`admin` + `ADMIN_PASSWORD`) uses a stateless HMAC-SHA256 signed HttpOnly cookie, requiring zero database tables or OAuth setup and scaling cleanly across Cloud Run instances.
 
 ---
 
@@ -94,17 +94,23 @@ flowchart LR
 - **Why this choice:** Extends the tested v1 pure-function layer with deterministic tag normalization (`normalize_tags`) and category validation (`VALID_CATEGORIES`).
 - **Interface:** `validate_fridge_input(...)`, `normalize_tags(raw_tags)`, `parse_recipe_response(raw_text)`, `generate_recipe(client, validated, model)`, `generate_dish_image(client, image_prompt, title, model)`.
 
+### Admin Auth Module (`backend/admin_auth.py`)
+- **Responsibility:** Verify `admin` credentials against `ADMIN_PASSWORD` in constant time and issue/verify stateless HMAC-SHA256 signed session tokens with expiry.
+- **Tech choice:** Python stdlib (`hmac`, `hashlib`, `base64`, `time`).
+- **Why this choice:** Zero external dependencies, immune to timing attacks, and stateless across Cloud Run container restarts/replicas.
+- **Interface:** `verify_admin_credentials(username, password) -> bool`, `create_admin_session_token(username, secret, ttl_seconds) -> str`, `verify_admin_session_token(token, secret) -> Optional[str]`.
+
 ### FastAPI Routes (`backend/main.py`)
-- **Responsibility:** Expose generation + auto-save endpoints, browse/search/category/tag APIs, GCS image streaming, and the HTML/API removal URL flow.
+- **Responsibility:** Expose generation + auto-save endpoints, browse/search/category/tag APIs, GCS image streaming, unlisted `/admin-recipe` page, and `/api/admin/*` login/search/delete endpoints.
 - **Tech choice:** FastAPI + Uvicorn.
 - **Why this choice:** Single-process server already deployed and verified on Cloud Run.
 - **Interface:** See Section 7.
 
-### 4-Tab Vanilla JS Frontend (`frontend/index.html`, `frontend/style.css`, `frontend/app.js`)
-- **Responsibility:** Render `Home`, `Recipes`, `Categories`, and `Word Cloud` views, client-side fridge photo compression, progressive recipe+image reveal, Recipe Detail Overlay, and `"Copy remove link"`.
-- **Tech choice:** Vanilla HTML5/CSS3/ES6 JS with hash routing (`window.location.hash`).
-- **Why this choice:** Keeps zero-build deployment while supporting bookmarkable 4-tab navigation.
-- **Interface:** Consumes `/api/recipe`, `/api/dish-image`, `/api/recipes`, `/api/categories`, `/api/tags`, and `/api/images/{image_name}`.
+### 4-Tab Vanilla JS Frontend & Admin Page (`frontend/index.html`, `frontend/admin.html`, `frontend/admin.js`)
+- **Responsibility:** Render `Home`, `Recipes`, `Categories`, and `Word Cloud` views (with zero admin/delete links), plus the unlisted `/admin-recipe` login, search, tag display, and single/bulk delete confirmation UI.
+- **Tech choice:** Vanilla HTML5/CSS3/ES6 JS with hash routing for the public app and a dedicated `admin.html`/`admin.js` served at `/admin-recipe`.
+- **Why this choice:** Keeps zero-build deployment while isolating admin code completely from the public bundle.
+- **Interface:** Public UI consumes `/api/recipe`, `/api/dish-image`, `/api/recipes`, `/api/categories`, `/api/tags`, `/api/images/{image_name}`; Admin UI consumes `/api/admin/login`, `/api/admin/logout`, `/api/admin/me`, `/api/admin/recipes`, `DELETE /api/admin/recipes/{id}`, and `POST /api/admin/recipes/bulk-delete`.
 
 ---
 
@@ -142,7 +148,6 @@ flowchart LR
   "auditNote": "Rescues wilting spinach and leftover rice in one pan for pennies, delivering ~17g protein and whole-grain fiber with zero wasted groceries.",
   "imageName": "recipes/9b1deb4d3b7d4bad9bdd2b0d7b3dcb6d.jpg",
   "imagePrompt": "Overhead editorial food photograph of a cast-iron skillet with crisped brown rice, wilted spinach, and scrambled eggs.",
-  "deleteToken": "k9X2pLmQ8vR4tW7yN1zB5cF0hJ3sD6aE",
   "createdAt": "2026-12-15T19:15:00Z"
 }
 ```
@@ -174,7 +179,7 @@ class GeneratedRecipePayload(BaseModel):
     imagePrompt: str = Field(..., min_length=10, max_length=400)
 
 class StoredRecipe(BaseModel):
-    """Public recipe representation returned by browse/detail APIs (never leaks deleteToken)."""
+    """Public and admin recipe representation."""
     id: str
     title: str
     description: str
@@ -190,13 +195,21 @@ class StoredRecipe(BaseModel):
     imagePrompt: str
     createdAt: str
 
-class CreateRecipeResponse(StoredRecipe):
-    """Returned ONLY on POST /api/recipe creation — includes the one-time removal URL."""
-    removeUrl: str
+class AdminLoginRequest(BaseModel):
+    username: str
+    password: str
+
+class BulkDeleteRequest(BaseModel):
+    ids: list[str] = Field(..., min_length=1, max_length=100)
+
+class BulkDeleteResponse(BaseModel):
+    deletedIds: list[str]
+    imagesDeleted: int
+    notFoundIds: list[str]
 ```
 
 **Notes:**
-- **Security:** `deleteToken` is stored in Firestore but **stripped** from all public read endpoints (`GET /api/recipes`, `GET /api/recipes/{id}`). Only `POST /api/recipe` returns `removeUrl` (`/remove/{id}?token={deleteToken}`).
+- **Security:** Recipe documents no longer store `deleteToken`; all deletions require a valid signed admin session cookie (`fridge_chef_admin`).
 - **Tag normalization:** All tags are lowercased, trimmed, hyphenated (`"High Protein!"` → `"high-protein"`), deduplicated, and capped at 6 per recipe so the Word Cloud aggregates cleanly without near-duplicate splits.
 - **GCS naming:** Dish images are stored at `recipes/{recipe_id}.jpg` (`imageName`), making cleanup on deletion deterministic (`storage.delete(doc["imageName"])`).
 - **Firestore indexing:** Default single-field indexes on `createdAt` (descending), `category`, and `tags` (array-contains) cover all queries without requiring custom composite indexes.
@@ -207,7 +220,7 @@ class CreateRecipeResponse(StoredRecipe):
 
 ### `POST /api/recipe`
 - **Input:** `multipart/form-data` (`ingredients_text` optional, `fridge_photo` optional; at least one required).
-- **Output:** `200 OK` with `CreateRecipeResponse` (auto-saved to Firestore, includes `id`, `category`, `tags`, `description`, `cookingTime`, `removeUrl`).
+- **Output:** `200 OK` with `StoredRecipe` (auto-saved to Firestore, includes `id`, `category`, `tags`, `description`, `cookingTime`).
 - **Errors:** `400` invalid input, `422` unreadable photo, `502` upstream Gemini or Firestore failure.
 - **Latency budget:** p95 <4.5s.
 
@@ -240,11 +253,15 @@ class CreateRecipeResponse(StoredRecipe):
 - **Output:** `200 OK` raw image bytes with `Content-Type: image/jpeg` and `Cache-Control: public, max-age=86400`.
 - **Errors:** `400` invalid path, `404` image not found.
 
-### `GET /remove/{recipe_id}?token={delete_token}` & `POST /remove/{recipe_id}` (plus `DELETE /api/recipes/{recipe_id}?token={delete_token}`)
-- **Behavior:**
-  - `GET /remove/{recipe_id}?token=...` validates `recipe_id` and `token` (constant-time `hmac.compare_digest`), and renders a minimal HTML confirmation page with a `<form method="POST">` button (preventing accidental deletion by Slack/iMessage link previews).
-  - `POST /remove/{recipe_id}` (form field `token`) and `DELETE /api/recipes/{recipe_id}?token=...` verify the token, delete `imageName` from GCS (if present), delete the Firestore document, and return a clean confirmation page / `200 OK {"deleted": true, "id": ..., "imageDeleted": bool}`.
-- **Errors:** `403 Forbidden` invalid/missing token, `404 Not Found` recipe does not exist.
+### Admin Routes (`/admin-recipe` and `/api/admin/*`)
+- **`GET /admin-recipe`** — Serves the unlisted `frontend/admin.html` console (never linked in the public UI).
+- **`POST /api/admin/login`** — Input `{"username": "admin", "password": "..."}`. Verifies against `ADMIN_USERNAME` (default `"admin"`) and `ADMIN_PASSWORD` (`backend/.env`). Sets `HttpOnly`, `SameSite=Lax` signed cookie `fridge_chef_admin` (12h TTL) and returns `200 OK {"authenticated": true, "username": "admin"}`. Returns `401` on bad credentials or `503` if `ADMIN_PASSWORD` is unset.
+- **`POST /api/admin/logout`** — Clears `fridge_chef_admin` cookie and returns `200 OK {"authenticated": false}`.
+- **`GET /api/admin/me`** — Returns `200 OK {"authenticated": true, "username": "admin"}` if cookie is valid, else `401`.
+- **`GET /api/admin/recipes`** — Requires valid admin cookie (`401` otherwise). Query params: `q` (matches recipe name, category, or tag words), `category` (optional), `limit` (default 100). Returns `RecipeListResponse`.
+- **`DELETE /api/admin/recipes/{recipe_id}`** — Requires valid admin cookie (`401` otherwise). Deletes `imageName` from GCS (if present) and deletes the Firestore document. Returns `200 OK {"deleted": true, "id": ..., "imageDeleted": bool}` or `404`.
+- **`POST /api/admin/recipes/bulk-delete`** — Requires valid admin cookie (`401` otherwise). Input `{"ids": [...]}`. Deletes each recipe's GCS image and Firestore document, returning `200 OK BulkDeleteResponse`.
+- *(Removed: `GET /remove/{id}`, `POST /remove/{id}`, and `DELETE /api/recipes/{id}` are completely removed.)*
 
 ### `GET /api/health`
 - **Output:** `200 OK` `{"status": "ok", "storage": "gcp" | "memory"}`.
@@ -259,11 +276,11 @@ class CreateRecipeResponse(StoredRecipe):
 - **Considered:** Generating time-limited V4 signed URLs on every list request.
 - **Why we picked this:** Many GCP sandbox/org projects enforce `iam.allowedPolicyMemberDomains` or `publicAccessPrevention`, which blocks public buckets, and signed URLs require service-account signing permissions (`iam.serviceAccounts.signBlob`). Streaming through `/api/images/...` works out of the box with standard `roles/storage.objectAdmin`, requires zero extra IAM setup, and keeps images cacheable in the browser. Trade-off: image bytes pass through Cloud Run (negligible at <5k DAU for ~100 KB JPEGs).
 
-### Decision: Tokenized removal URL (`/remove/{id}?token=...`) with `GET` confirm + `POST` delete vs. immediate `GET` delete or admin password
-- **Chose:** Generate a random `deleteToken` per recipe, return `removeUrl` on creation, and require a `POST` click on `/remove/{id}?token=...` (or `DELETE /api/recipes/{id}?token=...` for CLI/API).
-- **Considered:** Deleting immediately on `GET /remove/{id}?token=...`.
-- **Considered:** Adding a global admin password login screen.
-- **Why we picked this:** Deleting on `GET` violates HTTP semantics and causes chat apps/browsers prefetching links to accidentally wipe recipes. A 1-click confirmation page on the tokenized URL satisfies "no login, generated removal URL" safely without building auth.
+### Decision: Stateless HMAC-signed HttpOnly admin cookie at `/admin-recipe` vs. per-recipe removal URLs or OAuth
+- **Chose:** Unlisted `/admin-recipe` login (`admin` + `ADMIN_PASSWORD` in `backend/.env`) issuing a stateless HMAC-SHA256 signed HttpOnly cookie (`fridge_chef_admin`, 12h TTL) protecting `/api/admin/*` single and bulk delete endpoints.
+- **Considered:** Keeping per-recipe tokenized `/remove/{id}?token=...` links exposed in the UI.
+- **Considered:** Adding Firebase Auth / Google OAuth for admin login.
+- **Why we picked this:** Exposing removal links in the public UI is easy to lose and does not support browsing/searching/bulk-deleting old recipes. A stateless HMAC-signed cookie works across Cloud Run instances with zero session DB, zero third-party auth dependencies, and keeps admin credentials strictly in `backend/.env` / Cloud Run env vars.
 
 ### Decision: Auto-save recipe on `POST /api/recipe`, then patch `imageName` on `POST /api/dish-image`
 - **Chose:** Persist the Firestore document immediately when the recipe is generated, and update `imageName` once the asynchronous dish photo finishes uploading to GCS.
@@ -297,12 +314,13 @@ Tests use `pytest` and live in `backend/tests/`. All tests run 100% offline with
 - `parse_recipe_response()` — Parses valid JSON (including `category`, `description`, `tags`, `cookingTime`, `instructions`, `fridgeIngredients`, `pantryIngredients`, `auditNote`, `imagePrompt`); strips markdown code fences; normalizes category casing (`"Dinner"` → `"dinner"`); rejects invalid categories outside the 5 allowed values; raises `UnreadableFridgeError` on `{"unreadable": true}`; raises `ValueError` on missing required fields.
 - `build_recipe_contents()` — Constructs text-only, photo-only, and multimodal parts accurately.
 - `InMemoryRecipeRepository` — `save()`, `get()`, `update_image()`, `delete()`, `list_all()` filtering by `category`, `tag`, and keyword `query` (matching title, description, ingredients, and tags), `get_category_counts()` (always returning all 5 categories including 0-count ones), and `get_tag_counts()` (accurate descending frequencies).
+- `admin_auth` (`verify_admin_credentials()`, `create_admin_session_token()`, `verify_admin_session_token()`) — Accepts matching `admin` + `ADMIN_PASSWORD`; rejects wrong username/password or empty configured password; verifies valid signed tokens; rejects tampered signatures and expired tokens.
 
 **Integration tests (one per major flow, via FastAPI `TestClient` with mocked Gemini + in-memory Firestore/GCS):**
-- **Generate & auto-save recipe flow** — `POST /api/recipe` → returns `200` with `id`, `category`, `tags`, `removeUrl`, and immediately persists the recipe so `GET /api/recipes` returns it (without leaking `deleteToken`).
+- **Generate & auto-save recipe flow** — `POST /api/recipe` → returns `200` with `id`, `category`, `tags` (and no `removeUrl`/`deleteToken`), and immediately persists the recipe so `GET /api/recipes` returns it.
 - **Dish image generation & GCS persistence flow** — `POST /api/dish-image` with `recipeId` → uploads JPEG to `ImageStorage`, updates `imageName` on the saved recipe, and `GET /api/images/{imageName}` serves back the exact JPEG bytes.
 - **Browse & search flow** — `GET /api/recipes?q=...`, `GET /api/recipes?category=dinner`, `GET /api/recipes?tag=high-protein`, `GET /api/categories`, and `GET /api/tags` all return accurate filtered results and counts.
-- **Tokenized removal URL flow** — `GET /remove/{id}?token=<valid>` returns `200` confirmation HTML without deleting; `POST /remove/{id}` with wrong token returns `403` and keeps recipe + image; `POST /remove/{id}` with valid token deletes BOTH the recipe record and its GCS image (`GET /api/recipes/{id}` → `404` and `GET /api/images/{imageName}` → `404`).
+- **Admin auth & search/delete flow** — Unauthenticated calls to `/api/admin/recipes`, `DELETE /api/admin/recipes/{id}`, and `POST /api/admin/recipes/bulk-delete` return `401`; `POST /api/admin/login` with wrong password returns `401`; valid login sets session cookie; `GET /api/admin/recipes?q=...` searches by name, category, and tag words; `DELETE /api/admin/recipes/{id}` deletes BOTH the Firestore record and GCS image (`404` afterward); `POST /api/admin/recipes/bulk-delete` deletes multiple recipes + images and reports `notFoundIds`; `POST /api/admin/logout` invalidates access; old `/remove/{id}` route returns `404`.
 - **Unreadable photo & health flows** — `POST /api/recipe` with unreadable model response → `422` (nothing saved); `GET /api/health` → `200`.
 
 **Deliberately not tested (and why):**
@@ -349,8 +367,8 @@ Tests use `pytest` and live in `backend/tests/`. All tests run 100% offline with
 
 ## 14. Out of scope (will not do)
 
-- **No auth service, login, or user accounts** — shared library + per-recipe removal tokens only.
-- **No recipe edit/update APIs** — recipes are immutable once generated (except attaching `imageName` after dish-image upload) and can only be removed via their removal URL.
+- **No public user accounts or OAuth** — public library stays anonymous; only the unlisted `/admin-recipe` console uses single-admin password auth (`ADMIN_PASSWORD`).
+- **No recipe edit/update APIs** — recipes are immutable once generated (except attaching `imageName` after dish-image upload) and can only be deleted by the admin in `/admin-recipe`.
 - **No ratings, comments, or favorites tables** — out of scope for v2.
 - **No third-party search engine (Algolia/Typesense/Elasticsearch)** — simple in-memory filtering over Firestore docs is sufficient for v2 scale.
 - **No frontend build pipeline (React/Vite/Webpack)** — vanilla HTML/CSS/JS SPA served by FastAPI.

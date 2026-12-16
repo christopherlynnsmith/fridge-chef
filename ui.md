@@ -12,7 +12,7 @@ We are betting that keeping the warm-pantry "kitchen ledger" aesthetic while add
 
 ## 2. The defining interaction
 
-The user opens **Home**, types a few stray ingredients (or snaps a fridge photo), and taps **Build My Meal**. The composer locks and a skeleton recipe card slides open directly below with rotating chef microcopy ("Auditing your fridge… categorizing and tagging… plating your dish…"). Within seconds, the new recipe settles in—stamped with its auto-assigned category badge (e.g., `DINNER`), tag pills (`high-protein`, `one-pan`, `spinach`), the boxed **Budget & Nutrition Audit**, ingredients, steps, and a quiet `"Saved to library"` stamp with a copyable **Removal Link** tucked discreetly at the bottom. Simultaneously, the dish photo fades in from Cloud Storage and the new card appears at the top of **Recently Generated** below. Feels like: stamping a fresh recipe card and watching it snap straight into your kitchen index box.
+The user opens **Home**, types a few stray ingredients (or snaps a fridge photo), and taps **Build My Meal**. The composer locks and a skeleton recipe card slides open directly below with rotating chef microcopy ("Auditing your fridge… categorizing and tagging… plating your dish…"). Within seconds, the new recipe settles in—stamped with its auto-assigned category badge (e.g., `DINNER`), tag pills (`high-protein`, `one-pan`, `spinach`), the boxed **Budget & Nutrition Audit**, ingredients, steps, and a quiet `"Saved automatically"` stamp. Simultaneously, the dish photo fades in from Cloud Storage and the new card appears at the top of **Recently Generated** below. Feels like: stamping a fresh recipe card and watching it snap straight into your kitchen index box.
 
 ## 3. Screen inventory
 
@@ -23,7 +23,7 @@ All 4 top-level views share one persistent, lightweight top navigation bar (`Hom
 - **Categories** — Overview of the 5 fixed categories (`Breakfast`, `Lunch`, `Dinner`, `Snacks`, `Desserts`) with recipe counts; clicking a category filters and displays its recipes in place.
 - **Word Cloud** — Interactive visual word cloud of all tag words (sized by frequency); clicking any tag displays the recipes matching that tag directly underneath.
 
-*(Plus a lightweight **Recipe Detail Overlay** when opening any saved recipe card, and a minimal **Remove Recipe Confirmation** page when visiting a generated removal URL.)*
+*(Plus a lightweight **Recipe Detail Overlay** when opening any saved recipe card, and an unlisted **Admin Console (`/admin-recipe`)**—not linked anywhere in the public UI—for authenticated recipe search and single/bulk deletion.)*
 
 ## 4. Screen-by-screen specs
 
@@ -35,14 +35,13 @@ All 4 top-level views share one persistent, lightweight top navigation bar (`Hom
 1. **Top Navigation Bar** — Left: compact `Fridge Chef` wordmark. Right: 4 crisp links (`Home`, `Recipes`, `Categories`, `Word Cloud`) with a solid herb-green underline on the active tab.
 2. **Search Bar** — Clean single-line search input ("Search saved recipes by title, ingredient, or tag…") with instant results dropdown or inline filtered strip when typing, plus a clear "×" button.
 3. **Fridge Input Card** — Same unified composer as v1: "What's in your fridge?" multi-line textarea, inline "Add fridge photo" button + square thumbnail preview, and "Build My Meal" primary CTA. No category or tag inputs—the AI handles both.
-4. **Active Generated Recipe Card** *(shown after generation)* — Full recipe card: dish photo, title, `cookingTime · servings`, category badge, short description, **Budget & Nutrition Audit** ledger box, tag word pills, `From your fridge` vs. `Pantry basics` ingredients, numbered steps, a subtle `"Saved automatically"` indicator with a compact `"Copy remove link"` button, and `"Clear"`.
+4. **Active Generated Recipe Card** *(shown after generation)* — Full recipe card: dish photo, title, `cookingTime · servings`, category badge, short description, **Budget & Nutrition Audit** ledger box, tag word pills, `From your fridge` vs. `Pantry basics` ingredients, numbered steps, a subtle `"Saved automatically"` indicator, and `"Clear & start over"`.
 5. **Recently Generated Section** — Section heading (`RECENTLY GENERATED`) with a responsive 2-column (1-column mobile) grid of the latest 6 saved recipe cards. Each compact card shows: 16:9 dish thumbnail (or clean neutral placeholder if no photo), category stamp, title, cooking time, 1-line description, and up to 3 tag pills.
 
 **Key interactions:**
 - Typing in the Search Bar → filters saved recipes by title, description, ingredients, or tags and shows matching cards cleanly (with a clear button to return to the default Recent view).
 - Submitting text and/or photo in Fridge Input Card → generates recipe + dish photo, auto-saves to Firestore & GCS, renders the Active Recipe Card, and prepends the new card to **Recently Generated**.
 - Clicking any card in Recently Generated → opens the **Recipe Detail Overlay** with the full recipe.
-- Clicking `"Copy remove link"` on the freshly generated recipe → copies the tokenized removal URL to the clipboard with brief `"Copied"` feedback.
 
 **States:**
 - **Default:** Search bar, Fridge Input Card, and Recently Generated grid populated from Firestore.
@@ -120,16 +119,24 @@ All 4 top-level views share one persistent, lightweight top navigation bar (`Hom
 
 ---
 
-### Recipe Detail Overlay & Removal URL Page (Supporting Views)
+### Recipe Detail Overlay & Admin Console (`/admin-recipe`)
 
-- **Recipe Detail Overlay:** Triggered by clicking any saved recipe card on any tab. Displays the full kitchen-ledger recipe (dish photo from GCS, title, `cookingTime · servings`, category badge, description, **Budget & Nutrition Audit**, tag pills, `From your fridge` vs. `Pantry basics`, numbered instructions, and a `"Close"` button + `Esc` key support). Does **not** expose a public delete button.
-- **Removal URL Page (`/remove/{recipe_id}?token={delete_token}`):** Visiting the generated removal link shows the recipe title, thumbnail, and a single `"Permanently delete recipe & image"` button (using `POST` so link-previews/crawlers never accidentally delete a recipe on `GET`). Clicking confirm deletes both the Firestore document and GCS image and shows `"Recipe and dish photo deleted."`
+- **Recipe Detail Overlay:** Triggered by clicking any saved recipe card on any tab. Displays the full kitchen-ledger recipe (dish photo from GCS, title, `cookingTime · servings`, category badge, description, **Budget & Nutrition Audit**, tag pills, `From your fridge` vs. `Pantry basics`, numbered instructions, and a `"Close"` button + `Esc` key support). Does **not** expose any delete button or admin link.
+- **Admin Console (`/admin-recipe` — unlisted):**
+  - **Purpose:** Let the admin log in (`admin` + `ADMIN_PASSWORD`), search/inspect all saved recipes with their tag words, and permanently delete single or bulk-selected recipes and their GCS images.
+  - **Layout (unauthenticated):** Centered ledger login card with username (`admin`), password input, and `"Sign in"` CTA; inline error on invalid credentials.
+  - **Layout (authenticated, top to bottom):**
+    1. **Admin Header Bar** — `"Fridge Chef · Admin"` title, total recipe count, and `"Sign out"` button.
+    2. **Search & Filter Toolbar** — Search input ("Search by recipe name, category, or tag words…") + category dropdown (`All`, `Breakfast`, `Lunch`, `Dinner`, `Snacks`, `Desserts`) + `"Select all visible"` checkbox and `"Delete selected (N)"` danger CTA (enabled only when ≥1 recipe is checked).
+    3. **Admin Recipe List** — Clean ledger rows/cards, each showing a selection checkbox, small dish thumbnail (or neutral placeholder), recipe title, category badge, cooking time, **tag word pills**, and a per-row `"Delete"` danger button.
+    4. **Delete Confirmation Modal** — Triggered on both single-row `"Delete"` and `"Delete selected (N)"`: clearly states how many recipes and GCS dish images will be permanently removed, with `"Cancel"` and `"Confirm permanent delete"` buttons.
+  - **States:** Empty library (`"No saved recipes in the library."`), empty search match (`"No recipes match that filter."`), deleting state (button disabled with `"Deleting…"`), and inline error banner if a delete fails.
 
 ## 5. The user journey
 
 It's 6:30pm on Wednesday. The user opens Fridge Chef and lands on **Home**. At the top is a clean 4-tab nav (`Home`, `Recipes`, `Categories`, `Word Cloud`), followed by a search bar and the familiar "What's in your fridge?" input box. They snap a photo of half a bag of spinach, two eggs, and leftover chickpeas and tap **Build My Meal**. Five seconds later, *Spiced Chickpea & Spinach Egg Skillet* appears right below the composer, stamped `DINNER`, tagged `high-protein`, `one-pan`, `chickpeas`, `zero-waste`, with its Budget & Nutrition Audit and warm overhead dish photo. A quiet ledger footer notes `"Saved automatically"` alongside a `"Copy remove link"` button in case they ever want to purge it. Looking down, the recipe is already sitting at the top of **Recently Generated**.
 
-On Friday afternoon, they want a quick snack using yogurt and berries they remember making last week. They click **Categories**, tap **Snacks**, and spot the card immediately—or they click **Word Cloud**, see `high-protein` standing out in bold serif type, tap it, and pull up every high-protein budget meal they've generated. When they decide an old test recipe wasn't worth keeping, they paste its saved removal URL into the browser, click confirm, and both the recipe and its Cloud Storage photo vanish cleanly.
+On Friday afternoon, they want a quick snack using yogurt and berries they remember making last week. They click **Categories**, tap **Snacks**, and spot the card immediately—or they click **Word Cloud**, see `high-protein` standing out in bold serif type, tap it, and pull up every high-protein budget meal they've generated. When they decide an old test recipe wasn't worth keeping, they navigate directly to the unlisted `/admin-recipe` URL, sign in as `admin`, search by recipe name or tag word, select one or several recipes, confirm the prompt, and both the Firestore records and Cloud Storage photos vanish cleanly.
 
 ## 6. Component & visual notes
 
@@ -148,18 +155,19 @@ On Friday afternoon, they want a quick snack using yogurt and berries they remem
 
 ## 8. What we are NOT designing
 
-- **No login, signup, or user profile UI** — single shared library; removal is handled via the generated tokenized URL.
+- **No public login, signup, or user profile UI** — the public app stays anonymous; only the unlisted `/admin-recipe` console has an admin login.
+- **No admin link in the public navigation or footer** — `/admin-recipe` is accessed directly by URL only.
 - **No inline recipe editor or manual tag/category editor** — AI classifies automatically; keeps the app zero-maintenance.
 - **No ratings, star icons, comments, or favorites** — avoids social/CMS clutter.
-- **No public "Delete" button on recipe cards** — prevents random visitors from wiping the shared library; deletion happens only via the generated removal link.
+- **No public "Delete" button or removal link on recipe cards** — prevents random visitors from wiping the shared library; all deletion lives inside `/admin-recipe`.
 - **No drag-and-drop meal calendar or grocery list drawer** — stays strictly out of scope.
 
 ## 9. Open design questions
 
-- [ ] Should the generated `"Copy remove link"` appear only immediately after generating a recipe, or also inside a collapsible footer in the Recipe Detail Overlay? *(Recommendation: only immediately after generation, plus returned in the API response, so random browsers can't delete other people's recipes.)*
+- [ ] Should the `/admin-recipe` search box filter client-side or query `GET /api/recipes` with server-side search + category filter? *(Recommendation: query the backend so admin search always reflects live Firestore state.)*
 - [ ] In the **Categories** tab, should all 5 categories stay visible as compact tabs at the top while scrolling a long category list?
 - [ ] Should clicking a tag pill inside a Recipe Detail Overlay jump straight to the **Word Cloud** filtered on that tag?
 
 ## 10. Handoff to engineering
 
-Build a single-page hash/client-routed shell (`#home`, `#recipes`, `#categories`, `#word-cloud`) inside the existing vanilla HTML/CSS/JS frontend served by FastAPI so tab transitions are instant and bookmarkable without adding a JS bundler. The backend needs to auto-save generated recipes to Firestore, upload generated dish photos to GCS (serving them via public URL or a clean `/api/images/{image_name}` proxy route so bucket ACLs stay simple), expose fast list/search/category/tag-count endpoints, and serve a safe two-step removal URL (`/remove/{id}?token=...`) that deletes both the Firestore document and its GCS object.
+Build a single-page hash/client-routed shell (`#home`, `#recipes`, `#categories`, `#word-cloud`) inside the existing vanilla HTML/CSS/JS frontend served by FastAPI so tab transitions are instant and bookmarkable without adding a JS bundler, plus a dedicated unlisted `/admin-recipe` page (`frontend/admin.html`) served by FastAPI. The backend needs to auto-save generated recipes to Firestore, upload generated dish photos to GCS (serving them via `/api/images/{image_name}`), expose fast list/search/category/tag-count endpoints, and protect single and bulk deletion behind `/api/admin/*` session-authenticated endpoints while removing the old `/remove/{id}` flow completely.

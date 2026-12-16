@@ -18,7 +18,7 @@
 - **Input:**
   - **Generate:** A single text box answering "What's in your fridge?" plus an optional photo upload of the fridge contents (text, photo, or both). No manual category or tag selection—the AI infers both automatically.
   - **Browse / Search:** A search bar on Home, 5 fixed meal categories (`breakfast`, `lunch`, `dinner`, `snacks`, `desserts`), and an interactive tag Word Cloud.
-  - **Remove:** A generated per-recipe removal URL (returned upon creation) that deletes both the recipe record and its stored dish image.
+  - **Admin (`/admin-recipe`):** Unlisted admin login (`admin` + `ADMIN_PASSWORD`) to view, search (by name, category, or tag words), and delete single or bulk-selected recipes and their stored dish images.
 - **Output:** One complete, auto-saved recipe containing title, short description, category, tag words, ingredients (split into fridge items and pantry basics), numbered instructions, cooking time, a strict budget/nutrition audit note, and an AI-generated dish photo persisted in Cloud Storage—immediately visible in Recent Recipes, All Recipes, Categories, and the Word Cloud.
 - **The loop:** Open Home → generate a new recipe from fridge contents (auto-saved, auto-categorized, auto-tagged) OR search/browse past recipes via Home, Recipes, Categories, or Word Cloud → cook.
 
@@ -32,11 +32,11 @@
 - Automatic AI classification into one of 5 categories (`breakfast`, `lunch`, `dinner`, `snacks`, `desserts`) plus concise tag words per recipe.
 - Four top-level navigation views: **Home** (search bar, fridge-to-recipe generator, and recently generated recipes), **Recipes** (all saved recipes), **Categories** (browse by the 5 categories), and **Word Cloud** (visual frequency cloud of all tag words that filters matching recipes).
 - Full recipe detail view (opening any saved recipe card displays its photo, audit note, ingredients, instructions, category, and tags).
-- A generated removal URL per recipe (tokenized, no login required) that deletes both the Firestore document and its associated GCS image.
+- An unlisted admin section at `/admin-recipe` (username `admin`, password in `backend/.env`) allowing the admin to view all recipes with their tag words, search/filter by recipe name, category, or tag words, and permanently delete single or bulk-selected recipes along with their GCS dish images (with a confirmation prompt).
 
 ## 5. Scope: what we are NOT building
 
-- **No user accounts or login** — single shared recipe library; zero friction to generate or browse.
+- **No public user accounts or login** — the public app remains a single shared recipe library; only the unlisted `/admin-recipe` management console requires admin login.
 - **No in-app recipe editing or manual re-tagging** — keeps the library clean and avoids form/CMS bloat.
 - **No ratings, comments, or favorites** — not a social network; search, categories, and tags are enough to refind good meals.
 - **No grocery store mapping or shopping lists** — the point is cooking what you already have, not sending you to the store.
@@ -53,16 +53,16 @@ The culinary voice remains a strict, no-nonsense budget planner focused on nutri
 - **Primary:** ≥50% of returning sessions either generate a new auto-saved recipe or open a previously saved recipe via Search, Categories, or the Word Cloud.
 - **Secondary:**
   - 100% of generated recipes persist cleanly to Firestore with valid category (`breakfast`/`lunch`/`dinner`/`snacks`/`desserts`), tags, and GCS dish image (when image generation succeeds).
-  - Visiting a recipe's generated removal URL cleanly removes both the Firestore document and its GCS image object with zero orphaned blobs.
+  - Deleting a single or bulk-selected set of recipes in `/admin-recipe` cleanly removes both the Firestore document(s) and associated GCS image object(s) with zero orphaned blobs.
 - **What we're NOT measuring:** Signups (no accounts), social shares, or total tags created for vanity.
 
 ## 8. Open questions
 
-- [ ] When a user clicks the generated removal URL in a browser, should it show a 1-click "Confirm Delete" page (preventing accidental link-preview/crawler deletion) or delete immediately on `DELETE` API call?
+- [ ] How long should an `/admin-recipe` login session stay valid before requiring re-login (e.g., 12 hours via HttpOnly signed cookie)?
 - [ ] How many recipes should appear in the "Recently Generated" list on Home (e.g., latest 6 cards)?
 - [ ] Should search on Home match across title, description, ingredients, and tag words?
 
 ## 9. Handoff
 
-- **For UX:** Expand the single-screen kitchen-ledger layout to a 4-item top navigation (`Home`, `Recipes`, `Categories`, `Word Cloud`) without losing the dead-simple, zero-clutter feel of the fridge input on Home.
-- **For Eng:** Design a clean Firestore recipe schema and GCS image storage flow that auto-saves seamlessly after generation, serves fast category/tag/search queries, and provides a safe tokenized removal URL that cleans up both Firestore and GCS.
+- **For UX:** Expand the single-screen kitchen-ledger layout to a 4-item top navigation (`Home`, `Recipes`, `Categories`, `Word Cloud`) without losing the dead-simple, zero-clutter feel of the fridge input on Home, and design a clean, unlisted `/admin-recipe` login + search/bulk-delete console.
+- **For Eng:** Design a clean Firestore recipe schema and GCS image storage flow that auto-saves seamlessly after generation, serves fast category/tag/search queries, and protects single and bulk recipe+image deletion behind `/admin-recipe` admin authentication.

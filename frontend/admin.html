@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Fridge Chef · Admin</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600&family=Newsreader:opsz,wght@6..72,500;6..72,600;6..72,700&display=swap" rel="stylesheet">
+
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="page admin-page">
+    <!-- ==================== LOGIN VIEW ==================== -->
+    <section id="admin-login-view" class="admin-login-wrap hidden" aria-label="Admin login">
+      <div class="admin-login-card">
+        <span class="brand-stamp">ADMIN CONSOLE</span>
+        <h1 class="app-title">Fridge Chef</h1>
+        <p class="app-subtitle">Sign in to manage saved recipes and Cloud Storage dish images.</p>
+
+        <form id="admin-login-form" class="admin-login-form" novalidate>
+          <div class="field-group">
+            <label for="admin-username" class="composer-label">Username</label>
+            <input
+              type="text"
+              id="admin-username"
+              name="username"
+              class="search-input"
+              value="admin"
+              autocomplete="username"
+              required
+            >
+          </div>
+
+          <div class="field-group">
+            <label for="admin-password" class="composer-label">Password</label>
+            <input
+              type="password"
+              id="admin-password"
+              name="password"
+              class="search-input"
+              autocomplete="current-password"
+              required
+            >
+          </div>
+
+          <p id="login-error" class="inline-error hidden" role="alert" aria-live="polite"></p>
+
+          <button type="submit" id="btn-login" class="btn-primary admin-login-btn">Sign in</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- ==================== DASHBOARD VIEW ==================== -->
+    <section id="admin-dashboard-view" class="hidden" aria-label="Admin recipe management">
+      <header class="admin-header">
+        <div>
+          <span class="brand-stamp">ADMIN CONSOLE</span>
+          <h1 class="view-title">Fridge Chef · Admin</h1>
+          <p id="admin-total-count" class="view-meta">0 recipes</p>
+        </div>
+        <button type="button" id="btn-logout" class="btn-secondary">Sign out</button>
+      </header>
+
+      <!-- Search & Filter Toolbar -->
+      <section class="admin-toolbar" aria-label="Search and bulk actions">
+        <div class="admin-search-row">
+          <input
+            type="search"
+            id="admin-search-input"
+            class="search-input"
+            placeholder="Search by recipe name, category, or tag words…"
+            aria-label="Search by recipe name, category, or tag words"
+          >
+          <select id="admin-category-select" class="admin-select" aria-label="Filter by category">
+            <option value="">All categories</option>
+            <option value="breakfast">Breakfast</option>
+            <option value="lunch">Lunch</option>
+            <option value="dinner">Dinner</option>
+            <option value="snacks">Snacks</option>
+            <option value="desserts">Desserts</option>
+          </select>
+        </div>
+
+        <div class="admin-bulk-row">
+          <label class="admin-check-label">
+            <input type="checkbox" id="admin-select-all">
+            <span>Select all visible</span>
+          </label>
+          <button type="button" id="btn-bulk-delete" class="btn-danger" disabled>
+            Delete selected (0)
+          </button>
+        </div>
+      </section>
+
+      <p id="admin-banner" class="inline-error hidden" role="alert" aria-live="polite"></p>
+
+      <!-- Admin Recipe Rows -->
+      <div id="admin-recipe-list" class="admin-recipe-list"></div>
+      <p id="admin-empty-state" class="empty-note hidden">No saved recipes in the library.</p>
+    </section>
+  </main>
+
+  <!-- ==================== DELETE CONFIRMATION MODAL ==================== -->
+  <div id="confirm-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div id="confirm-backdrop" class="modal-backdrop"></div>
+    <div class="modal-sheet admin-confirm-sheet">
+      <div class="admin-confirm-body">
+        <p class="error-eyebrow">PERMANENT DELETION</p>
+        <h2 id="confirm-title" class="recipe-title">Delete recipe?</h2>
+        <p id="confirm-message" class="recipe-description"></p>
+        <div class="admin-confirm-actions">
+          <button type="button" id="btn-confirm-cancel" class="btn-secondary">Cancel</button>
+          <button type="button" id="btn-confirm-delete" class="btn-danger">Confirm permanent delete</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/admin.js"></script>
+</body>
+</html>

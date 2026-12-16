@@ -31,10 +31,10 @@ def test_generate_and_autosave_recipe_flow(monkeypatch, fresh_storage):
     assert body["title"] == SAMPLE_RECIPE_DICT["title"]
     assert body["category"] == "dinner"
     assert body["tags"] == SAMPLE_RECIPE_DICT["tags"]
-    assert "/remove/" in body["removeUrl"]
-    assert "token=" in body["removeUrl"]
+    assert "removeUrl" not in body
+    assert "deleteToken" not in body
 
-    # Confirm recipe auto-saved and is visible via GET /api/recipes without leaking deleteToken
+    # Confirm recipe auto-saved and is visible via GET /api/recipes
     list_res = client.get("/api/recipes")
     assert list_res.status_code == 200
     listed = list_res.json()
@@ -139,44 +139,86 @@ def test_browse_search_categories_and_tags_flow(monkeypatch, fresh_storage):
     assert tags[0] == {"tag": "high-protein", "count": 2}
 
 
-def test_tokenized_removal_url_deletes_recipe_and_image(monkeypatch, fresh_storage):
-    # 1. Create recipe + upload dish image
-    recipe_client = FakeGeminiClient(text_response=json.dumps(SAMPLE_RECIPE_DICT))
-    monkeypatch.setattr(main, "_create_client", lambda: recipe_client)
-    created = client.post("/api/recipe", data={"ingredients_text": "spinach, eggs"}).json()
-    recipe_id = created["id"]
-    parsed_url = urlparse(created["removeUrl"])
-    token = parse_qs(parsed_url.query)["token"][0]
+def test_admin_auth_search_single_and_bulk_delete_flow(monkeypatch, fresh_storage):
+    monkeypatch.setenv("ADMIN_USERNAME", "admin")
+    monkeypatch.setenv("ADMIN_PASSWORD", "strong-test-password")
 
-    image_client = FakeGeminiClient(image_bytes=MINIMAL_JPEG_BYTES, mime_type="image/jpeg")
-    monkeypatch.setattr(main, "_create_client", lambda: image_client)
-    img_body = client.post(
-        "/api/dish-image",
-        json={
-            "recipeId": recipe_id,
-            "imagePrompt": SAMPLE_RECIPE_DICT["imagePrompt"],
-            "title": SAMPLE_RECIPE_DICT["title"],
-        },
-    ).json()
+    # Seed 3 recipes (with images on r1 and r2)
+    admin_client = TestClient(main.app)
 
-    # 2. GET /remove/{id}?token=... shows confirmation page WITHOUT deleting
-    confirm_res = client.get(f"/remove/{recipe_id}", params={"token": token})
-    assert confirm_res.status_code == 200
-    assert "Permanently delete recipe" in confirm_res.text
-    assert client.get(f"/api/recipes/{recipe_id}").status_code == 200
+    r1_dict = dict(SAMPLE_RECIPE_DICT, title="Spinach Egg Skillet", category="dinner", tags=["high-protein", "spinach"])
+    r2_dict = dict(SAMPLE_RECIPE_DICT, title="Berry Yogurt Bowl", category="breakfast", tags=["quick", "berries"])
+    r3_dict = dict(SAMPLE_RECIPE_DICT, title="Crunchy Chickpea Snack", category="snacks", tags=["crunchy", "high-protein"])
 
-    # 3. Wrong token returns 403 and preserves both recipe and image
-    bad_res = client.post(f"/remove/{recipe_id}", data={"token": "wrong-token"})
-    assert bad_res.status_code == 403
-    assert client.get(f"/api/recipes/{recipe_id}").status_code == 200
-    assert client.get(img_body["imageUrl"]).status_code == 200
+    created_ids = []
+    image_urls = {}
+    for recipe_dict in (r1_dict, r2_dict, r3_dict):
+        monkeypatch.setattr(main, "_create_client", lambda d=recipe_dict: FakeGeminiClient(text_response=json.dumps(d)))
+        rec = admin_client.post("/api/recipe", data={"ingredients_text": "test"}).json()
+        created_ids.append(rec["id"])
 
-    # 4. Valid POST deletes both recipe record and GCS image
-    del_res = client.post(f"/remove/{recipe_id}", data={"token": token})
-    assert del_res.status_code == 200
-    assert "Recipe and dish photo deleted" in del_res.text
-    assert client.get(f"/api/recipes/{recipe_id}").status_code == 404
-    assert client.get(img_body["imageUrl"]).status_code == 404
+    monkeypatch.setattr(main, "_create_client", lambda: FakeGeminiClient(image_bytes=MINIMAL_JPEG_BYTES, mime_type="image/jpeg"))
+    for rid in created_ids[:2]:
+        img_res = admin_client.post(
+            "/api/dish-image",
+            json={"recipeId": rid, "imagePrompt": SAMPLE_RECIPE_DICT["imagePrompt"], "title": "Dish"},
+        ).json()
+        image_urls[rid] = img_res["imageUrl"]
+
+    # 1. Unlisted /admin-recipe page loads, and old /remove/{id} route is gone (404)
+    assert admin_client.get("/admin-recipe").status_code == 200
+    assert admin_client.get(f"/remove/{created_ids[0]}").status_code == 404
+
+    # 2. Unauthenticated admin endpoints reject with 401
+    assert admin_client.get("/api/admin/me").status_code == 401
+    assert admin_client.get("/api/admin/recipes").status_code == 401
+    assert admin_client.delete(f"/api/admin/recipes/{created_ids[0]}").status_code == 401
+    assert admin_client.post("/api/admin/recipes/bulk-delete", json={"ids": created_ids}).status_code == 401
+
+    # 3. Wrong password returns 401
+    bad_login = admin_client.post("/api/admin/login", json={"username": "admin", "password": "wrong"})
+    assert bad_login.status_code == 401
+
+    # 4. Valid login sets session cookie
+    ok_login = admin_client.post("/api/admin/login", json={"username": "admin", "password": "strong-test-password"})
+    assert ok_login.status_code == 200
+    assert ok_login.json() == {"authenticated": True, "username": "admin"}
+    assert admin_client.get("/api/admin/me").status_code == 200
+
+    # 5. Admin search works by recipe name, category, and tag words
+    by_name = admin_client.get("/api/admin/recipes", params={"q": "Berry"}).json()
+    assert by_name["total"] == 1 and by_name["recipes"][0]["id"] == created_ids[1]
+
+    by_cat = admin_client.get("/api/admin/recipes", params={"category": "snacks"}).json()
+    assert by_cat["total"] == 1 and by_cat["recipes"][0]["id"] == created_ids[2]
+
+    by_tag = admin_client.get("/api/admin/recipes", params={"q": "high-protein"}).json()
+    assert by_tag["total"] == 2
+
+    # 6. Single delete removes BOTH Firestore recipe and GCS image
+    del_one = admin_client.delete(f"/api/admin/recipes/{created_ids[0]}")
+    assert del_one.status_code == 200
+    assert del_one.json() == {"deleted": True, "id": created_ids[0], "imageDeleted": True}
+    assert admin_client.get(f"/api/recipes/{created_ids[0]}").status_code == 404
+    assert admin_client.get(image_urls[created_ids[0]]).status_code == 404
+
+    # 7. Bulk delete removes multiple recipes + images and reports notFoundIds
+    bulk_res = admin_client.post(
+        "/api/admin/recipes/bulk-delete",
+        json={"ids": [created_ids[1], created_ids[2], "nonexistent-id"]},
+    )
+    assert bulk_res.status_code == 200
+    assert bulk_res.json() == {
+        "deletedIds": [created_ids[1], created_ids[2]],
+        "imagesDeleted": 1,  # r2 had image, r3 did not
+        "notFoundIds": ["nonexistent-id"],
+    }
+    assert admin_client.get(image_urls[created_ids[1]]).status_code == 404
+    assert admin_client.get("/api/recipes").json()["total"] == 0
+
+    # 8. Logout revokes admin session
+    assert admin_client.post("/api/admin/logout").status_code == 200
+    assert admin_client.get("/api/admin/me").status_code == 401
 
 
 def test_recipe_unreadable_photo_returns_422_and_saves_nothing(monkeypatch, fresh_storage):
