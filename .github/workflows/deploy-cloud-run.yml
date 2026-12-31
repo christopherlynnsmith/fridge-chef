@@ -48,6 +48,8 @@ jobs:
 
       - name: Run offline pytest suite
         working-directory: backend
+        env:
+          STORAGE_BACKEND: memory
         run: uv run pytest -v
 
   build-and-deploy:

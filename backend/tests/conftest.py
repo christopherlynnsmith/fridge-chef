@@ -1,10 +1,14 @@
 """Shared pytest path setup, sample payloads, and fake Gemini client stubs."""
 
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+# Always run offline tests with in-memory storage regardless of host env vars
+os.environ["STORAGE_BACKEND"] = "memory"
 
 # Ensure backend modules are importable
 BACKEND_DIR = Path(__file__).resolve().parent.parent
