@@ -34,8 +34,11 @@ codingjam-fridge-chef/
 ├── README.md              # This file
 ├── Dockerfile             # Google Cloud Run container image
 ├── .dockerignore          # Excludes local .env, .venv, tests, and docs
+├── .github/workflows/
+│   └── deploy-cloud-run.yml # GitHub Actions: pytest → Artifact Registry → Cloud Run
 ├── scripts/
-│   └── infra-setup.sh     # Idempotent gcloud setup & Cloud Run deploy script
+│   ├── infra-setup.sh     # Idempotent gcloud setup & Cloud Run deploy script
+│   └── github-cicd-setup.sh # One-time WIF, Artifact Registry & Secret Manager setup
 ├── backend/
 │   ├── main.py            # FastAPI server, public & /api/admin/* routes, static mount
 │   ├── admin_auth.py      # Constant-time admin login & HMAC-SHA256 session cookies
@@ -145,3 +148,26 @@ This enables the required GCP APIs, creates the `fridge-chef` Firestore Native-m
 - **Document fields:** `id`, `title`, `description`, `category` (`breakfast` | `lunch` | `dinner` | `snacks` | `desserts`), `tags`, `ingredients` (`fridge` + `pantry`), `instructions`, `cookingTime`, `servings`, `auditNote`, `imageName`, `imagePrompt`, `createdAt`
 - **When and how the `recipes` collection is created:** Cloud Firestore is schemaless—there is no separate create-collection step in `gcloud` or `scripts/infra-setup.sh`. The `recipes` collection is created **automatically on the first recipe generation**, when `POST /api/recipe` calls `FirestoreRecipeRepository.save()` (`backend/storage.py`) and writes the first document via `collection.document(id).set(doc)`. Likewise, Firestore automatically hides an empty collection in the Cloud Console if all recipe documents are deleted, and recreates it on the next generated recipe.
 - **Cloud Storage Bucket:** `gs://fridge-chef-images-<project>` (uniform bucket-level access). Generated dish photos are uploaded as `recipes/<recipe_id>.jpg` (`imageName` stored on the Firestore document) and streamed through `GET /api/images/recipes/<recipe_id>.jpg`. Deleting one or more recipes from `/admin-recipe` deletes both the Firestore document(s) and their GCS dish image(s).
+
+---
+
+## CI/CD: GitHub Actions → Artifact Registry → Cloud Run
+
+[.github/workflows/deploy-cloud-run.yml](.github/workflows/deploy-cloud-run.yml) automates testing, container builds, Artifact Registry tagging, and Cloud Run deployment using **keyless Workload Identity Federation (WIF)** and **Secret Manager** for `ADMIN_PASSWORD`.
+
+### Triggers
+- **Automatic:** Every push to `app-storage` (ignoring `*.md` and `scripts/**`).
+- **Manual:** **GitHub → Actions → Deploy Fridge Chef to Cloud Run → Run workflow** (supports an optional `custom_tag` input such as `v0.2`).
+
+### Image Tagging
+Each build pushes a `linux/amd64` image to `us-central1-docker.pkg.dev/<PROJECT_ID>/fridge-chef/fridge-chef` with:
+- `<branch>-<short-sha>` (immutable tag deployed to Cloud Run, e.g., `app-storage-5a0f43f`)
+- `latest` (floating tag)
+- `<custom_tag>` (optional, when supplied via manual dispatch)
+
+### One-Time Setup
+1. Provision Artifact Registry, Workload Identity Federation, the `github-deployer` service account, and the `fridge-chef-admin-password` secret in Secret Manager:
+   ```bash
+   ./scripts/github-cicd-setup.sh
+   ```
+2. Copy the printed **Repository Secrets** (`GCP_WIF_PROVIDER`, `GCP_DEPLOY_SA`) and **Repository Variables** (`GCP_PROJECT_ID`, `GCP_REGION`, `AR_REPOSITORY`, `CLOUD_RUN_SERVICE`, `FIRESTORE_DATABASE`, `GCS_BUCKET_NAME`, `ADMIN_SECRET_NAME`) into GitHub under **Settings → Secrets and variables → Actions**.

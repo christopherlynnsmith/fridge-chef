@@ -1,5 +1,6 @@
 # Git & local metadata
 .git
+.github/
 .gitignore
 .DS_Store
 Thumbs.db

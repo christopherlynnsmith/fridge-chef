@@ -1,0 +1,137 @@
+name: Deploy Fridge Chef to Cloud Run
+
+on:
+  push:
+    branches:
+      - app-storage
+    paths-ignore:
+      - "*.md"
+      - "scripts/**"
+  workflow_dispatch:
+    inputs:
+      custom_tag:
+        description: "Optional extra image tag (e.g., v0.2)"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: deploy-fridge-chef-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  GCP_REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+  AR_REPOSITORY: ${{ vars.AR_REPOSITORY || 'fridge-chef' }}
+  CLOUD_RUN_SERVICE: ${{ vars.CLOUD_RUN_SERVICE || 'fridge-chef' }}
+  FIRESTORE_DATABASE: ${{ vars.FIRESTORE_DATABASE || 'fridge-chef' }}
+  FIRESTORE_COLLECTION: ${{ vars.FIRESTORE_COLLECTION || 'recipes' }}
+  GCS_BUCKET_NAME: ${{ vars.GCS_BUCKET_NAME }}
+  ADMIN_SECRET_NAME: ${{ vars.ADMIN_SECRET_NAME || 'fridge-chef-admin-password' }}
+
+jobs:
+  test:
+    name: Test Gate (pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python & dependencies
+        working-directory: backend
+        run: uv sync
+
+      - name: Run offline pytest suite
+        working-directory: backend
+        run: uv run pytest -v
+
+  build-and-deploy:
+    name: Build, Push to Artifact Registry & Deploy to Cloud Run
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SA }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
+
+      - name: Compute image tags
+        id: meta
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BRANCH_SLUG="${GITHUB_REF_NAME//[^a-zA-Z0-9._-]/-}"
+          IMAGE_BASE="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${AR_REPOSITORY}/${CLOUD_RUN_SERVICE}"
+          SHA_TAG="${BRANCH_SLUG}-${SHORT_SHA}"
+
+          TAGS="${IMAGE_BASE}:${SHA_TAG},${IMAGE_BASE}:latest"
+          CUSTOM_TAG="${{ inputs.custom_tag }}"
+          if [[ -n "${CUSTOM_TAG}" ]]; then
+            CLEAN_CUSTOM="${CUSTOM_TAG//[^a-zA-Z0-9._-]/-}"
+            TAGS="${TAGS},${IMAGE_BASE}:${CLEAN_CUSTOM}"
+          fi
+
+          echo "image_base=${IMAGE_BASE}" >> "$GITHUB_OUTPUT"
+          echo "sha_image=${IMAGE_BASE}:${SHA_TAG}" >> "$GITHUB_OUTPUT"
+          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push container image to Artifact Registry
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Deploy tagged image to Cloud Run
+        id: deploy
+        run: |
+          gcloud run deploy "${CLOUD_RUN_SERVICE}" \
+            --image="${{ steps.meta.outputs.sha_image }}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --allow-unauthenticated \
+            --memory=512Mi \
+            --timeout=60 \
+            --set-env-vars="GOOGLE_CLOUD_PROJECT=${GCP_PROJECT_ID},GOOGLE_CLOUD_LOCATION=global,STORAGE_BACKEND=gcp,GCS_BUCKET_NAME=${GCS_BUCKET_NAME},FIRESTORE_DATABASE=${FIRESTORE_DATABASE},FIRESTORE_COLLECTION=${FIRESTORE_COLLECTION},RECIPE_MODEL=gemini-4-hydrogen,IMAGE_MODEL=gemini-3.1-flash-lite-image,ENABLE_DISH_IMAGE=true,ADMIN_USERNAME=admin" \
+            --set-secrets="ADMIN_PASSWORD=${ADMIN_SECRET_NAME}:latest" \
+            --quiet
+
+          SERVICE_URL="$(gcloud run services describe "${CLOUD_RUN_SERVICE}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --format='value(status.url)')"
+          echo "url=${SERVICE_URL}" >> "$GITHUB_OUTPUT"
+
+      - name: Post-deploy health smoke check
+        run: |
+          HEALTH_URL="${{ steps.deploy.outputs.url }}/api/health"
+          echo "Checking ${HEALTH_URL}..."
+          RESPONSE="$(curl -fsS --retry 3 --retry-delay 3 "${HEALTH_URL}")"
+          echo "Response: ${RESPONSE}"
+          echo "${RESPONSE}" | grep -q '"status":"ok"'
+          echo "${RESPONSE}" | grep -q '"storage":"gcp"'
